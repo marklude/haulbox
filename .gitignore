@@ -1,0 +1,10 @@
+.gradle/
+build/
+**/build/
+node_modules/
+web/.next/
+web/out/
+infra/certs/generated/
+.idea/
+*.iml
+.DS_Store

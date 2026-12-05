@@ -1,0 +1,78 @@
+server:
+  port: ${SERVER_PORT:8082}
+  shutdown: graceful
+
+spring:
+  application:
+    name: parcel-hub-service
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/haulbox_parcel}
+    username: ${SPRING_DATASOURCE_USERNAME:haulbox}
+    password: ${SPRING_DATASOURCE_PASSWORD:haulbox}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+    consumer:
+      group-id: parcel-hub-service
+      auto-offset-reset: latest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.haulbox.common.event"
+
+haulbox:
+  facility-code: ${HAULBOX_FACILITY_CODE:HUB-ORD-01}
+  kafka:
+    enabled: ${HAULBOX_KAFKA_ENABLED:true}
+  temporal:
+    enabled: ${TEMPORAL_ENABLED:true}
+    target: ${TEMPORAL_TARGET:localhost:7233}
+    namespace: ${TEMPORAL_NAMESPACE:default}
+    task-queue: ${TEMPORAL_TASK_QUEUE:HAULBOX_CROSSDOCK_QUEUE}
+  fleet-grpc:
+    host: ${FLEET_GRPC_HOST:localhost}
+    port: ${FLEET_GRPC_PORT:9091}
+    authority: ${FLEET_GRPC_AUTHORITY:fleet-service}
+    mtls:
+      enabled: ${GRPC_MTLS_ENABLED:false}
+      cert-chain-path: ${GRPC_TLS_CERT:/certs/parcel-hub-service.crt}
+      private-key-path: ${GRPC_TLS_KEY:/certs/parcel-hub-service.key}
+      trust-cert-path: ${GRPC_TLS_CA:/certs/ca.crt}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+  metrics:
+    tags:
+      application: ${spring.application.name}
+      facility: ${haulbox.facility-code}

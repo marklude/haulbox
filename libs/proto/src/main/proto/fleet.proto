@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package haulbox.fleet.v1;
+
+option java_multiple_files = true;
+option java_package = "com.haulbox.proto.fleet.v1";
+option java_outer_classname = "FleetProto";
+
+service FleetService {
+  // Reserves capacity on an eligible outbound trailer for a cross-docked parcel.
+  rpc ReserveOutboundCapacity (ReserveCapacityRequest) returns (ReserveCapacityResponse);
+
+  // Releases previously reserved outbound capacity (used for Temporal Saga compensation).
+  rpc ReleaseOutboundCapacity (ReleaseCapacityRequest) returns (ReleaseCapacityResponse);
+
+  // Fetches current status and dock assignment of a trailer.
+  rpc GetTrailerStatus (GetTrailerStatusRequest) returns (TrailerStatusResponse);
+
+  // Server-streaming RPC for live yard/dock telemetry.
+  rpc StreamDockTelemetry (DockTelemetryRequest) returns (stream DockTelemetryEvent);
+}
+
+message ReserveCapacityRequest {
+  string parcel_id = 1;
+  string tracking_number = 2;
+  string destination_hub = 3;
+  double weight_kg = 4;
+}
+
+message ReserveCapacityResponse {
+  bool reserved = 1;
+  string trailer_id = 2;
+  string trailer_code = 3;
+  string outbound_dock_door = 4;
+  string estimated_departure_iso = 5;
+  string message = 6;
+}
+
+message ReleaseCapacityRequest {
+  string parcel_id = 1;
+  string trailer_id = 2;
+  double weight_kg = 3;
+}
+
+message ReleaseCapacityResponse {
+  bool released = 1;
+  string message = 2;
+}
+
+message GetTrailerStatusRequest {
+  string trailer_id = 1;
+}
+
+message TrailerStatusResponse {
+  string trailer_id = 1;
+  string trailer_code = 2;
+  string direction = 3;
+  string status = 4;
+  string dock_door = 5;
+  string destination_hub = 6;
+  int32 parcel_count = 7;
+  int32 max_parcel_capacity = 8;
+  double current_weight_kg = 9;
+  double max_weight_kg = 10;
+}
+
+message DockTelemetryRequest {
+  string facility_code = 1;
+}
+
+message DockTelemetryEvent {
+  string event_id = 1;
+  string trailer_id = 2;
+  string trailer_code = 3;
+  string dock_door = 4;
+  string status = 5;
+  int64 timestamp_epoch_ms = 6;
+}

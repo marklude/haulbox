@@ -1,0 +1,270 @@
+import {
+  DistributionCenter,
+  DockDoor,
+  ManifestDetails,
+  Parcel,
+  ShipmentVisibility,
+  Trailer,
+  TrailerDirection,
+  TrailerStatus,
+  Warehouse,
+} from "./types";
+
+export const FLEET_API =
+  process.env.NEXT_PUBLIC_FLEET_API_URL || "http://localhost:8081";
+export const FLEET_WS =
+  process.env.NEXT_PUBLIC_FLEET_WS_URL || "ws://localhost:8081/ws/yard";
+export const PARCEL_API =
+  process.env.NEXT_PUBLIC_PARCEL_API_URL || "http://localhost:8082";
+export const GRAFANA_URL =
+  process.env.NEXT_PUBLIC_GRAFANA_URL || "http://localhost:3001";
+export const TEMPORAL_UI_URL =
+  process.env.NEXT_PUBLIC_TEMPORAL_UI_URL || "http://localhost:8080";
+
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    try {
+      const parsed = JSON.parse(body) as { error?: string; message?: string };
+      throw new Error(parsed.error || parsed.message || `Request failed (${res.status})`);
+    } catch (e) {
+      if (e instanceof Error && e.message !== body) throw e;
+      throw new Error(body || `Request failed (${res.status})`);
+    }
+  }
+  return res.json() as Promise<T>;
+}
+
+export const fleetApi = {
+  listCenters: () => jsonFetch<DistributionCenter[]>(`${FLEET_API}/api/v1/centers`),
+  listWarehouses: (centerId?: string) =>
+    jsonFetch<Warehouse[]>(
+      `${FLEET_API}/api/v1/warehouses${centerId ? `?centerId=${encodeURIComponent(centerId)}` : ""}`
+    ),
+  listTrailers: (warehouseId?: string) =>
+    jsonFetch<Trailer[]>(
+      `${FLEET_API}/api/v1/trailers${warehouseId ? `?warehouseId=${encodeURIComponent(warehouseId)}` : ""}`
+    ),
+  listDocks: (warehouseId?: string) =>
+    jsonFetch<DockDoor[]>(
+      `${FLEET_API}/api/v1/docks${warehouseId ? `?warehouseId=${encodeURIComponent(warehouseId)}` : ""}`
+    ),
+  checkInTrailer: (payload: {
+    trailerCode: string;
+    carrier: string;
+    direction: TrailerDirection;
+    originHub: string;
+    destinationHub: string;
+    dockDoor?: string;
+    warehouseId?: string;
+  }) =>
+    jsonFetch<Trailer>(`${FLEET_API}/api/v1/trailers`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateStatus: (id: string, status: TrailerStatus, dockDoor?: string) =>
+    jsonFetch<Trailer>(`${FLEET_API}/api/v1/trailers/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, dockDoor }),
+    }),
+  getManifest: (trailerId: string) =>
+    jsonFetch<ManifestDetails>(`${FLEET_API}/api/v1/trailers/${trailerId}/manifest`),
+  addFreight: (
+    trailerId: string,
+    payload: {
+      freightCode?: string;
+      sku: string;
+      description: string;
+      freightType: string;
+      quantity: number;
+      weightKg: number;
+      destinationHub?: string;
+      skidCount?: number;
+    }
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  addSkid: (
+    trailerId: string,
+    freightId: string,
+    payload: { weightKg: number; dimensionsCm?: string; stackable?: boolean }
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/skids`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  unloadFreight: (trailerId: string, freightId: string, operatorId = "DOCK-OP-01") =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/unload`,
+      {
+        method: "POST",
+        body: JSON.stringify({ operatorId }),
+      }
+    ),
+  unloadSkid: (
+    trailerId: string,
+    freightId: string,
+    skidId: string,
+    operatorId = "DOCK-OP-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/skids/${skidId}/unload`,
+      {
+        method: "POST",
+        body: JSON.stringify({ operatorId }),
+      }
+    ),
+  loadFreight: (trailerId: string, freightId: string, operatorId = "DOCK-OP-01") =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/load`,
+      {
+        method: "POST",
+        body: JSON.stringify({ operatorId }),
+      }
+    ),
+  loadSkid: (
+    trailerId: string,
+    freightId: string,
+    skidId: string,
+    operatorId = "DOCK-OP-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/skids/${skidId}/load`,
+      {
+        method: "POST",
+        body: JSON.stringify({ operatorId }),
+      }
+    ),
+  reportFreightDamaged: (
+    trailerId: string,
+    freightId: string,
+    reason: string,
+    operatorId = "DOCK-OP-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/damage`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason, operatorId }),
+      }
+    ),
+  reportSkidDamaged: (
+    trailerId: string,
+    freightId: string,
+    skidId: string,
+    reason: string,
+    operatorId = "PKG-HANDLER-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/skids/${skidId}/damage`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason, operatorId }),
+      }
+    ),
+  remediateFreight: (
+    trailerId: string,
+    freightId: string,
+    action: "REWRAPPED" | "REPALLETIZED",
+    handlerId = "PKG-HANDLER-01",
+    bayLocation?: string
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/remediate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action, bayLocation, handlerId }),
+      }
+    ),
+  remediateSkid: (
+    trailerId: string,
+    freightId: string,
+    skidId: string,
+    action: "REWRAPPED" | "REPALLETIZED",
+    handlerId = "PKG-HANDLER-01",
+    bayLocation?: string
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/skids/${skidId}/remediate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action, bayLocation, handlerId }),
+      }
+    ),
+  bayFreight: (
+    trailerId: string,
+    freightId: string,
+    bayLocation: string,
+    handlerId = "PKG-HANDLER-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/bay`,
+      {
+        method: "POST",
+        body: JSON.stringify({ bayLocation, handlerId }),
+      }
+    ),
+  baySkid: (
+    trailerId: string,
+    freightId: string,
+    skidId: string,
+    bayLocation: string,
+    handlerId = "PKG-HANDLER-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/skids/${skidId}/bay`,
+      {
+        method: "POST",
+        body: JSON.stringify({ bayLocation, handlerId }),
+      }
+    ),
+};
+
+export const parcelApi = {
+  listParcels: () => jsonFetch<Parcel[]>(`${PARCEL_API}/api/v1/parcels`),
+  intakeParcel: (payload: {
+    trackingNumber?: string;
+    customerName: string;
+    originHub: string;
+    destinationHub: string;
+    weightKg: number;
+    priority: string;
+    inboundDockDoor: string;
+  }) =>
+    jsonFetch<Parcel>(`${PARCEL_API}/api/v1/parcels/intake`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  confirmLoad: (id: string, operatorId = "DOCK-OP-01") =>
+    jsonFetch<Parcel>(`${PARCEL_API}/api/v1/parcels/${id}/confirm-load`, {
+      method: "POST",
+      body: JSON.stringify({ operatorId }),
+    }),
+  cancelCrossDock: (id: string, reason = "Cancelled by operator") =>
+    jsonFetch<Parcel>(`${PARCEL_API}/api/v1/parcels/${id}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  getShipment: (trackingNumber: string) =>
+    jsonFetch<ShipmentVisibility>(
+      `${PARCEL_API}/api/v1/shipments/${encodeURIComponent(trackingNumber)}`
+    ),
+  hubEventsStreamUrl: () => `${PARCEL_API}/api/v1/hub/events/stream`,
+  shipmentStreamUrl: (trackingNumber: string) =>
+    `${PARCEL_API}/api/v1/shipments/${encodeURIComponent(trackingNumber)}/stream`,
+};
