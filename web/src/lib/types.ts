@@ -57,6 +57,10 @@ export interface FreightSkid {
   damageNotes?: string | null;
   bayLocation?: string | null;
   remediationAction?: string | null;
+  expectedSkidCount?: number;
+  actualSkidCount?: number;
+  osdStatus?: "MATCHED" | "SHORTAGE" | "OVERAGE" | string;
+  osdNotes?: string | null;
   scannedBy: string | null;
   scannedAt: string | null;
 }
@@ -76,6 +80,10 @@ export interface FreightItem {
   damageNotes?: string | null;
   bayLocation?: string | null;
   remediationAction?: string | null;
+  expectedSkidCount?: number;
+  actualSkidCount?: number;
+  osdStatus?: "MATCHED" | "SHORTAGE" | "OVERAGE" | string;
+  osdNotes?: string | null;
   scannedBy: string | null;
   scannedAt: string | null;
   skidCount?: number;
@@ -153,6 +161,57 @@ export interface ShipmentTimelineEvent {
 export interface ShipmentVisibility {
   parcel: Parcel;
   timeline: ShipmentTimelineEvent[];
+}
+
+export interface HandlerProductivity {
+  handlerId: string;
+  billsLoaded: number;
+  skidsHandled: number;
+  totalUnitsLoaded: number;
+  totalWeightKg: number;
+  billsPerHour: number;
+  handlesPerHour: number;
+  avgSkidsPerBill: number;
+}
+
+export interface DamageReturnAnalytics {
+  totalDamagesRecorded: number;
+  activeDamagedCount: number;
+  fixedCount: number;
+  returnedCount: number;
+  avgFixTimeMinutes: number;
+  avgReturnTimeHours: number;
+}
+
+export interface HubCityDeliveryStats {
+  city: string;
+  hubCode: string;
+  deliveredCount: number;
+  averageDeliveryHours: number;
+  minDeliveryHours: number;
+  maxDeliveryHours: number;
+}
+
+export interface DeliveryAnalyticsSummary {
+  deliveredCount: number;
+  averageCustomerDeliveryHours: number;
+  byHubCity: HubCityDeliveryStats[];
+}
+
+export interface FleetSearchResult {
+  query: string;
+  totalMatches: number;
+  trailers: Trailer[];
+  manifests: TrailerManifest[];
+  freights: FreightItem[];
+  skids: FreightSkid[];
+  warehouses: Warehouse[];
+}
+
+export interface ParcelSearchResult {
+  query: string;
+  totalMatches: number;
+  parcels: Parcel[];
 }
 
 export interface TrailerLiveEvent {

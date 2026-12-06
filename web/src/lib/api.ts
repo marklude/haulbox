@@ -1,8 +1,13 @@
 import {
+  DamageReturnAnalytics,
+  DeliveryAnalyticsSummary,
   DistributionCenter,
   DockDoor,
+  FleetSearchResult,
+  HandlerProductivity,
   ManifestDetails,
   Parcel,
+  ParcelSearchResult,
   ShipmentVisibility,
   Trailer,
   TrailerDirection,
@@ -233,6 +238,47 @@ export const fleetApi = {
         body: JSON.stringify({ bayLocation, handlerId }),
       }
     ),
+  recordSkidVariance: (
+    trailerId: string,
+    freightId: string,
+    actualSkidCount: number,
+    notes: string,
+    handlerId = "PKG-HANDLER-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/osd`,
+      {
+        method: "POST",
+        body: JSON.stringify({ actualSkidCount, notes, handlerId }),
+      }
+    ),
+  getHandlerProductivity: () =>
+    jsonFetch<HandlerProductivity[]>(
+      `${FLEET_API}/api/v1/analytics/handler-productivity`
+    ),
+  getDamageReturnAnalytics: () =>
+    jsonFetch<DamageReturnAnalytics>(
+      `${FLEET_API}/api/v1/analytics/damages-returns`
+    ),
+  search: (q: string, status?: string) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (status) params.set("status", status);
+    return jsonFetch<FleetSearchResult>(`${FLEET_API}/api/v1/search?${params.toString()}`);
+  },
+  returnFreight: (
+    trailerId: string,
+    freightId: string,
+    reason: string,
+    operatorId = "PKG-HANDLER-01"
+  ) =>
+    jsonFetch<ManifestDetails>(
+      `${FLEET_API}/api/v1/trailers/${trailerId}/manifest/freights/${freightId}/return`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason, operatorId }),
+      }
+    ),
 };
 
 export const parcelApi = {
@@ -264,6 +310,18 @@ export const parcelApi = {
     jsonFetch<ShipmentVisibility>(
       `${PARCEL_API}/api/v1/shipments/${encodeURIComponent(trackingNumber)}`
     ),
+  getDeliveryAnalytics: () =>
+    jsonFetch<DeliveryAnalyticsSummary>(`${PARCEL_API}/api/v1/analytics/delivery`),
+  markDelivered: (id: string) =>
+    jsonFetch<Parcel>(`${PARCEL_API}/api/v1/parcels/${id}/deliver`, {
+      method: "POST",
+    }),
+  search: (q: string, status?: string) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (status) params.set("status", status);
+    return jsonFetch<ParcelSearchResult>(`${PARCEL_API}/api/v1/search?${params.toString()}`);
+  },
   hubEventsStreamUrl: () => `${PARCEL_API}/api/v1/hub/events/stream`,
   shipmentStreamUrl: (trackingNumber: string) =>
     `${PARCEL_API}/api/v1/shipments/${encodeURIComponent(trackingNumber)}/stream`,

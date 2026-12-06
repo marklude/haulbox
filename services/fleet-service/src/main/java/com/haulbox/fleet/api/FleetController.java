@@ -7,6 +7,8 @@ import com.haulbox.fleet.domain.TrailerEntity;
 import com.haulbox.fleet.domain.TrailerStatus;
 import com.haulbox.fleet.domain.WarehouseEntity;
 import com.haulbox.fleet.service.FleetDomainService;
+import com.haulbox.fleet.service.FleetSearchService;
+import com.haulbox.fleet.service.HandlerAnalyticsService;
 import com.haulbox.fleet.service.ManifestService;
 import com.haulbox.fleet.websocket.YardWebSocketHandler;
 import jakarta.validation.Valid;
@@ -37,15 +39,21 @@ public class FleetController {
 
     private final FleetDomainService fleetDomainService;
     private final ManifestService manifestService;
+    private final HandlerAnalyticsService handlerAnalyticsService;
+    private final FleetSearchService fleetSearchService;
     private final YardWebSocketHandler yardWebSocketHandler;
 
     public FleetController(
             FleetDomainService fleetDomainService,
             ManifestService manifestService,
+            HandlerAnalyticsService handlerAnalyticsService,
+            FleetSearchService fleetSearchService,
             YardWebSocketHandler yardWebSocketHandler
     ) {
         this.fleetDomainService = fleetDomainService;
         this.manifestService = manifestService;
+        this.handlerAnalyticsService = handlerAnalyticsService;
+        this.fleetSearchService = fleetSearchService;
         this.yardWebSocketHandler = yardWebSocketHandler;
     }
 
@@ -274,6 +282,51 @@ public class FleetController {
         return manifestService.baySkid(id, freightId, skidId, bayLocation, handlerId);
     }
 
+    @PostMapping("/trailers/{id}/manifest/freights/{freightId}/osd")
+    public ManifestService.ManifestDetails recordSkidVariance(
+            @PathVariable String id,
+            @PathVariable String freightId,
+            @Valid @RequestBody OsdCountRequest request
+    ) {
+        String handlerId = request.handlerId() != null ? request.handlerId() : "PKG-HANDLER-01";
+        return manifestService.recordSkidVariance(
+                id,
+                freightId,
+                request.actualSkidCount(),
+                request.notes(),
+                handlerId
+        );
+    }
+
+    @PostMapping("/trailers/{id}/manifest/freights/{freightId}/return")
+    public ManifestService.ManifestDetails returnFreight(
+            @PathVariable String id,
+            @PathVariable String freightId,
+            @RequestBody(required = false) DamageReportRequest request
+    ) {
+        String reason = request != null ? request.reason() : "Returned to shipper";
+        String handlerId = request != null ? request.operatorId() : "PKG-HANDLER-01";
+        return manifestService.markFreightReturned(id, freightId, reason, handlerId);
+    }
+
+    @GetMapping("/search")
+    public FleetSearchService.FleetSearchResult search(
+            @RequestParam(name = "q", required = false, defaultValue = "") String q,
+            @RequestParam(name = "status", required = false) String status
+    ) {
+        return fleetSearchService.search(q, status);
+    }
+
+    @GetMapping("/analytics/handler-productivity")
+    public List<HandlerAnalyticsService.HandlerProductivity> handlerProductivity() {
+        return handlerAnalyticsService.getHandlerProductivity();
+    }
+
+    @GetMapping("/analytics/damages-returns")
+    public HandlerAnalyticsService.DamageReturnAnalytics damageReturnAnalytics() {
+        return handlerAnalyticsService.getDamageReturnAnalytics();
+    }
+
     @GetMapping("/fleet/summary")
     public Map<String, Object> summary() {
         List<TrailerEntity> trailers = fleetDomainService.listTrailers(null);
@@ -360,4 +413,6 @@ public class FleetController {
     public record RemediateRequest(String action, String bayLocation, String handlerId) {}
 
     public record BayRequest(String bayLocation, String handlerId) {}
+
+    public record OsdCountRequest(@NotNull Integer actualSkidCount, String notes, String handlerId) {}
 }

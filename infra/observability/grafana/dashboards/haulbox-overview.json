@@ -1,58 +1,178 @@
 {
   "id": null,
   "uid": "haulbox-hub-ops",
-  "title": "HaulBox Hub Operations & JVM Observability",
-  "tags": ["haulbox", "spring-boot", "opentelemetry", "logistics"],
+  "title": "HaulBox Hub Operations & Delivery Analytics",
+  "tags": ["haulbox", "logistics", "delivery", "handlers", "osd"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 3,
   "refresh": "10s",
   "panels": [
     {
       "id": 1,
       "type": "stat",
-      "title": "Outbound Trailer Capacity Reservations",
-      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "title": "Avg Customer Delivery Time",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 18 },
+              { "color": "red", "value": 30 }
+            ]
+          }
+        }
+      },
       "targets": [
         {
-          "expr": "sum(haulbox_fleet_capacity_reserved_total)",
-          "legendFormat": "Reserved Parcels"
+          "expr": "haulbox_customer_delivery_avg_hours",
+          "legendFormat": "Avg Delivery (h)"
         }
       ]
     },
     {
-      "id": 2,
+      "id": 9,
       "type": "stat",
-      "title": "Parcel Cross-Dock Transitions",
-      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+      "title": "Damages Recorded",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        }
+      },
       "targets": [
         {
-          "expr": "sum(haulbox_parcel_state_transitions_total)",
-          "legendFormat": "Transitions"
+          "expr": "haulbox_damages_recorded",
+          "legendFormat": "Damages"
         }
       ]
     },
     {
-      "id": 3,
+      "id": 10,
       "type": "stat",
-      "title": "Trailers Checked In",
-      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 0 },
+      "title": "Avg Time to Fix Damage",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "m",
+          "decimals": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 45 },
+              { "color": "red", "value": 90 }
+            ]
+          }
+        }
+      },
       "targets": [
         {
-          "expr": "sum(haulbox_fleet_trailers_checked_in_total)",
-          "legendFormat": "Trailers"
+          "expr": "haulbox_damage_avg_fix_minutes",
+          "legendFormat": "Avg Fix (min)"
         }
       ]
     },
     {
-      "id": 4,
+      "id": 11,
       "type": "stat",
-      "title": "Services Up",
-      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 0 },
+      "title": "Avg Return Processing Time",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 4 },
+              { "color": "red", "value": 8 }
+            ]
+          }
+        }
+      },
       "targets": [
         {
-          "expr": "sum(up{job=~\"fleet-service|parcel-hub-service\"})",
-          "legendFormat": "Up"
+          "expr": "haulbox_return_avg_hours",
+          "legendFormat": "Avg Return (h)"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "bargauge",
+      "title": "Bills/Hr & Bill Handles (Skids)/Hr by Package Handler",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 1,
+          "color": { "mode": "palette-classic" }
+        }
+      },
+      "targets": [
+        {
+          "expr": "haulbox_handler_bills_per_hour",
+          "legendFormat": "{{handler}} (bills/hr)"
+        },
+        {
+          "expr": "haulbox_handler_handles_per_hour",
+          "legendFormat": "{{handler}} (handles/hr)"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "bargauge",
+      "title": "Avg Delivery Time Within Hub Cities (Hours)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 15 },
+              { "color": "orange", "value": 24 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "haulbox_hub_city_delivery_avg_hours",
+          "legendFormat": "{{city}}"
         }
       ]
     },
@@ -60,7 +180,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "HTTP Request Rate (req/s)",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
       "targets": [
         {
           "expr": "sum by (application) (rate(http_server_requests_seconds_count[1m]))",
@@ -72,7 +192,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "JVM Heap Memory Used (MB)",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
       "targets": [
         {
           "expr": "sum by (application) (jvm_memory_used_bytes{area=\"heap\"}) / 1024 / 1024",

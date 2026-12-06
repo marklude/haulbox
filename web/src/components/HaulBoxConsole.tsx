@@ -7,6 +7,7 @@ import {
   ArrowDownToLine,
   ArrowRightLeft,
   ArrowUpFromLine,
+  BarChart3,
   Box,
   Building2,
   CheckCircle2,
@@ -33,10 +34,15 @@ import {
   parcelApi,
 } from "@/lib/api";
 import {
+  DamageReturnAnalytics,
+  DeliveryAnalyticsSummary,
   DistributionCenter,
   DockDoor,
+  FleetSearchResult,
+  HandlerProductivity,
   ManifestDetails,
   Parcel,
+  ParcelSearchResult,
   ShipmentTimelineEvent,
   ShipmentVisibility,
   Trailer,
@@ -46,7 +52,7 @@ import {
   Warehouse,
 } from "@/lib/types";
 
-type ActiveTab = "yard" | "crossdock" | "tracking";
+type ActiveTab = "yard" | "crossdock" | "tracking" | "analytics";
 
 const STATUS_BADGE: Record<string, string> = {
   EN_ROUTE: "bg-slate-800 text-slate-300 border-slate-700",
@@ -69,7 +75,11 @@ const STATUS_BADGE: Record<string, string> = {
   COMPLETED: "bg-emerald-950/60 text-emerald-300 border-emerald-700/50",
   DISCREPANCY: "bg-rose-950/70 text-rose-300 border-rose-600/60",
   DAMAGED: "bg-rose-950/70 text-rose-300 border-rose-600/60",
+  RETURNED: "bg-amber-950/70 text-amber-300 border-amber-600/60",
   BAYED: "bg-teal-950/70 text-teal-300 border-teal-600/60",
+  SHORTAGE: "bg-orange-950/70 text-orange-300 border-orange-500/60",
+  OVERAGE: "bg-purple-950/70 text-purple-300 border-purple-500/60",
+  MISSING: "bg-rose-950/50 text-rose-300 border-rose-700/50",
   ON_TRAILER: "bg-amber-950/60 text-amber-300 border-amber-700/50",
   STAGED: "bg-sky-950/60 text-sky-300 border-sky-700/50",
   UNLOADED: "bg-emerald-950/60 text-emerald-300 border-emerald-700/50",
@@ -97,6 +107,9 @@ export default function HaulBoxConsole() {
   const [trailers, setTrailers] = useState<Trailer[]>([]);
   const [docks, setDocks] = useState<DockDoor[]>([]);
   const [parcels, setParcels] = useState<Parcel[]>([]);
+  const [handlerStats, setHandlerStats] = useState<HandlerProductivity[]>([]);
+  const [damageStats, setDamageStats] = useState<DamageReturnAnalytics | null>(null);
+  const [deliveryStats, setDeliveryStats] = useState<DeliveryAnalyticsSummary | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [liveFeed, setLiveFeed] = useState<
@@ -125,6 +138,13 @@ export default function HaulBoxConsole() {
   const [shipment, setShipment] = useState<ShipmentVisibility | null>(null);
   const [trackingError, setTrackingError] = useState<string | null>(null);
   const [trackingStreamLive, setTrackingStreamLive] = useState(false);
+
+  // Global Search state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchStatus, setSearchStatus] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [fleetSearch, setFleetSearch] = useState<FleetSearchResult | null>(null);
+  const [parcelSearch, setParcelSearch] = useState<ParcelSearchResult | null>(null);
 
   // Native <dialog> refs
   const trailerDialogRef = useRef<HTMLDialogElement>(null);
@@ -183,6 +203,17 @@ export default function HaulBoxConsole() {
       setTrailers(t);
       setDocks(d);
       setParcels(p);
+
+      // Load analytics opportunistically (safe if services are mid-upgrade)
+      Promise.allSettled([
+        fleetApi.getHandlerProductivity(),
+        fleetApi.getDamageReturnAnalytics(),
+        parcelApi.getDeliveryAnalytics(),
+      ]).then(([hRes, dmgRes, delRes]) => {
+        if (hRes.status === "fulfilled") setHandlerStats(hRes.value);
+        if (dmgRes.status === "fulfilled") setDamageStats(dmgRes.value);
+        if (delRes.status === "fulfilled") setDeliveryStats(delRes.value);
+      });
     } catch (err) {
       setErrorBanner(
         err instanceof Error
@@ -197,6 +228,30 @@ export default function HaulBoxConsole() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // Debounced Global Search across fleet-service & parcel-hub-service
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q && !searchStatus) {
+      setFleetSearch(null);
+      setParcelSearch(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const [fRes, pRes] = await Promise.allSettled([
+          fleetApi.search(q, searchStatus || undefined),
+          parcelApi.search(q, searchStatus || undefined),
+        ]);
+        setFleetSearch(fRes.status === "fulfilled" ? fRes.value : null);
+        setParcelSearch(pRes.status === "fulfilled" ? pRes.value : null);
+      } finally {
+        setSearching(false);
+      }
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [searchQuery, searchStatus]);
 
   // WebSocket subscription to fleet-service (/ws/yard)
   useEffect(() => {
@@ -503,6 +558,26 @@ export default function HaulBoxConsole() {
     }
   };
 
+  const handleReturnFreight = async (freightId: string) => {
+    if (!activeManifest) return;
+    const reason =
+      window.prompt("Reason for return to shipper:", "Unrepairable damage — returned to origin") ||
+      "Returned to shipper";
+    setManifestError(null);
+    try {
+      const updated = await fleetApi.returnFreight(
+        activeManifest.trailer.id,
+        freightId,
+        reason,
+        packageHandlerId
+      );
+      setActiveManifest(updated);
+      await refreshAll();
+    } catch (err) {
+      setManifestError(err instanceof Error ? err.message : "Return failed");
+    }
+  };
+
   const handleRemediateSkid = async (
     freightId: string,
     skidId: string,
@@ -561,6 +636,44 @@ export default function HaulBoxConsole() {
       await refreshAll();
     } catch (err) {
       setManifestError(err instanceof Error ? err.message : "Failed to bay skid");
+    }
+  };
+
+  const handleRecordOsd = async (freightId: string, expectedSkids: number) => {
+    if (!activeManifest) return;
+    const input = window.prompt(
+      `Manifest expects ${expectedSkids} skid(s). Enter actual physical skids found on trailer:`,
+      String(expectedSkids)
+    );
+    if (input === null) return;
+    const actualCount = Number.parseInt(input, 10);
+    if (Number.isNaN(actualCount) || actualCount < 0) {
+      setManifestError("Please enter a valid non-negative integer for actual skid count.");
+      return;
+    }
+    const notes =
+      actualCount !== expectedSkids
+        ? window.prompt(
+            "OS&D Notes (optional):",
+            actualCount < expectedSkids
+              ? `Manifest lists ${expectedSkids} skids; only ${actualCount} found on trailer`
+              : `Manifest lists ${expectedSkids} skids; ${actualCount} found on trailer (overage)`
+          ) || ""
+        : "";
+    setManifestError(null);
+    try {
+      const updated = await fleetApi.recordSkidVariance(
+        activeManifest.trailer.id,
+        freightId,
+        actualCount,
+        notes,
+        packageHandlerId
+      );
+      setActiveManifest(updated);
+      setExpandedFreightIds((prev) => ({ ...prev, [freightId]: true }));
+      await refreshAll();
+    } catch (err) {
+      setManifestError(err instanceof Error ? err.message : "Failed to record OS&D count");
     }
   };
 
@@ -734,6 +847,189 @@ export default function HaulBoxConsole() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        {/* Global Indexed Search Bar */}
+        <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[260px]">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search trailers, BOLs, freights, SKUs, skids/SSCC barcodes, bays, tracking #..."
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-9 pr-8 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+              />
+              {(searchQuery || searchStatus) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSearchStatus("");
+                  }}
+                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white"
+                  aria-label="Clear search"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {["", "DAMAGED", "SHORTAGE", "OVERAGE", "BAYED", "EMPTY"].map((st) => (
+                <button
+                  key={st || "ALL"}
+                  type="button"
+                  onClick={() => setSearchStatus(st)}
+                  className={`rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                    searchStatus === st
+                      ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
+                      : "border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {st || "All Statuses"}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {(searchQuery.trim() || searchStatus) && (
+            <div className="mt-3 border-t border-slate-800 pt-3">
+              {searching ? (
+                <p className="text-xs text-slate-400">Searching indexed records...</p>
+              ) : (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>
+                      Found{" "}
+                      <strong className="text-white">
+                        {(fleetSearch?.totalMatches ?? 0) + (parcelSearch?.totalMatches ?? 0)}
+                      </strong>{" "}
+                      matches across trailers, manifests, freights, skids, and shipments
+                    </span>
+                  </div>
+
+                  <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                    {(fleetSearch?.trailers || []).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => openManifest(t.id)}
+                        className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-left hover:border-sky-500/60"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold text-sky-300">
+                            Trailer · {t.trailerCode}
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {t.status}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-slate-400">
+                          {t.carrier} · Dock {t.dockDoor || "YARD"} · {t.originHub} → {t.destinationHub}
+                        </p>
+                      </button>
+                    ))}
+
+                    {(fleetSearch?.manifests || []).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => openManifest(m.trailerId)}
+                        className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-left hover:border-amber-500/60"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold text-amber-300">
+                            Manifest · {m.manifestNumber}
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {m.status}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-mono text-[11px] text-slate-400">
+                          BOL: {m.billOfLading}
+                          {m.sealNumber ? ` · Seal: ${m.sealNumber}` : ""}
+                        </p>
+                      </button>
+                    ))}
+
+                    {(fleetSearch?.freights || []).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          setExpandedFreightIds((prev) => ({ ...prev, [f.id]: true }));
+                          openManifest(f.trailerId);
+                        }}
+                        className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-left hover:border-indigo-500/60"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-indigo-300">
+                            Freight · {f.freightCode} ({f.sku})
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {f.osdStatus && f.osdStatus !== "MATCHED"
+                              ? f.osdStatus
+                              : f.handlingStatus}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-[11px] text-slate-400">
+                          {f.description}
+                          {f.bayLocation ? ` · Bay ${f.bayLocation}` : ""}
+                        </p>
+                      </button>
+                    ))}
+
+                    {(fleetSearch?.skids || []).map((s) => (
+                      <div
+                        key={s.id}
+                        className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-left"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold text-cyan-300">
+                            Skid · {s.skidNumber}
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {s.handlingStatus}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-mono text-[11px] text-slate-400">
+                          {s.barcode} · {s.weightKg} kg
+                          {s.bayLocation ? ` · ${s.bayLocation}` : ""}
+                        </p>
+                      </div>
+                    ))}
+
+                    {(parcelSearch?.parcels || []).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setTrackingQuery(p.trackingNumber);
+                          setActiveTab("tracking");
+                          setSearchQuery("");
+                          setSearchStatus("");
+                        }}
+                        className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-left hover:border-emerald-500/60"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold text-emerald-300">
+                            Shipment · {p.trackingNumber}
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {p.status}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-slate-400">
+                          {p.customerName} · {p.originHub} → {p.destinationHub}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
         {errorBanner && (
           <div
             role="alert"
@@ -804,6 +1100,7 @@ export default function HaulBoxConsole() {
               { id: "yard" as const, label: "Warehouses, Docks & Manifests", icon: Truck },
               { id: "crossdock" as const, label: "Cross-Docking Hub", icon: ArrowRightLeft },
               { id: "tracking" as const, label: "Customer Shipment Visibility", icon: Package },
+              { id: "analytics" as const, label: "Delivery & Handler Analytics", icon: BarChart3 },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1345,6 +1642,192 @@ export default function HaulBoxConsole() {
           </section>
         )}
 
+        {/* TAB 4: DELIVERY & PACKAGE HANDLER ANALYTICS */}
+        {activeTab === "analytics" && (
+          <section className="space-y-6">
+            <div className="grid gap-4 md:grid-cols-3">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <p className="text-xs text-slate-400">Avg Customer Delivery Time</p>
+                <p className="mt-2 text-3xl font-semibold tabular-nums text-emerald-400">
+                  {deliveryStats ? `${deliveryStats.averageCustomerDeliveryHours} hrs` : "—"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Across {deliveryStats?.deliveredCount ?? 0} completed deliveries
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <p className="text-xs text-slate-400">Top Handler Rate (Bills &amp; Handles)</p>
+                <p className="mt-2 text-2xl font-semibold tabular-nums text-sky-400">
+                  {handlerStats.length > 0
+                    ? `${Math.max(...handlerStats.map((h) => h.billsPerHour))} bills/hr · ${Math.max(...handlerStats.map((h) => h.handlesPerHour || 0))} handles/hr`
+                    : "—"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Peak outbound bills &amp; skid handles per hour
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <p className="text-xs text-slate-400">Fastest Hub City Delivery</p>
+                <p className="mt-2 text-3xl font-semibold tabular-nums text-indigo-400">
+                  {deliveryStats && deliveryStats.byHubCity.length > 0
+                    ? `${deliveryStats.byHubCity[0].city} (${deliveryStats.byHubCity[0].averageDeliveryHours}h)`
+                    : "—"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Intra-hub city transit average
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-3">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <p className="text-xs text-slate-400">Damages Recorded</p>
+                <p className="mt-2 text-3xl font-semibold tabular-nums text-rose-400">
+                  {damageStats ? damageStats.totalDamagesRecorded : "—"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {damageStats
+                    ? `${damageStats.fixedCount} fixed · ${damageStats.returnedCount} returned · ${damageStats.activeDamagedCount} open`
+                    : "Total freight damage incidents"}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <p className="text-xs text-slate-400">Avg Time to Fix Damage</p>
+                <p className="mt-2 text-3xl font-semibold tabular-nums text-amber-400">
+                  {damageStats ? `${damageStats.avgFixTimeMinutes} min` : "—"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Rewrap &amp; repalletize turnaround time
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <p className="text-xs text-slate-400">Avg Time for Returns</p>
+                <p className="mt-2 text-3xl font-semibold tabular-nums text-orange-400">
+                  {damageStats ? `${damageStats.avgReturnTimeHours} hrs` : "—"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Average time to process freight returns
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              {/* Bills & Bill Handles (Skids) per hour by package handler */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h2 className="text-sm font-semibold text-white">
+                  Bills &amp; Bill Handles (Skids) / Hour by Package Handler
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Tracks both bills loaded per hour and total bill handles (skids) for multi-skid freight.
+                </p>
+                <div className="mt-4 space-y-3.5">
+                  {handlerStats.map((h) => {
+                    const maxHandles = Math.max(
+                      10,
+                      ...handlerStats.map((x) => Math.max(x.billsPerHour, x.handlesPerHour || 0))
+                    );
+                    const billsPct = Math.min(100, Math.round((h.billsPerHour / maxHandles) * 100));
+                    const handlesPct = Math.min(
+                      100,
+                      Math.round(((h.handlesPerHour || 0) / maxHandles) * 100)
+                    );
+                    return (
+                      <div key={h.handlerId} className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-mono font-medium text-slate-200">
+                            {h.handlerId}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-300">
+                            <span className="text-sky-300">{h.billsPerHour} bills/hr</span>
+                            {" · "}
+                            <span className="text-indigo-300">
+                              {h.handlesPerHour ?? 0} handles/hr
+                            </span>
+                            {" · "}
+                            <span className="text-slate-400">
+                              {h.billsLoaded} bills / {h.skidsHandled ?? 0} skids (
+                              {h.avgSkidsPerBill ?? 0} skids/bill · {h.totalWeightKg} kg)
+                            </span>
+                          </span>
+                        </div>
+                        <div className="space-y-1">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className="h-full bg-sky-500 transition-all"
+                              style={{ width: `${billsPct}%` }}
+                            />
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className="h-full bg-indigo-400 transition-all"
+                              style={{ width: `${handlesPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {handlerStats.length === 0 && (
+                    <p className="text-xs text-slate-500">
+                      Rebuild fleet-service to enable live handler productivity metrics.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Average delivery time within hub cities */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h2 className="text-sm font-semibold text-white">
+                  Average Delivery Time Within Hub Cities
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  End-to-end delivery duration broken down by destination hub city.
+                </p>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-800 text-[11px] uppercase text-slate-400">
+                      <tr>
+                        <th className="py-2">Hub City</th>
+                        <th className="py-2">Delivered</th>
+                        <th className="py-2">Avg Time</th>
+                        <th className="py-2 text-right">Min / Max</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {(deliveryStats?.byHubCity || []).map((c) => (
+                        <tr key={c.city}>
+                          <td className="py-2.5">
+                            <div className="font-medium text-white">{c.city}</div>
+                            <div className="font-mono text-[10px] text-slate-500">
+                              {c.hubCode}
+                            </div>
+                          </td>
+                          <td className="py-2.5 font-mono text-slate-300">
+                            {c.deliveredCount} pkgs
+                          </td>
+                          <td className="py-2.5 font-mono font-semibold text-emerald-300">
+                            {c.averageDeliveryHours} hrs
+                          </td>
+                          <td className="py-2.5 text-right font-mono text-slate-400">
+                            {c.minDeliveryHours}h / {c.maxDeliveryHours}h
+                          </td>
+                        </tr>
+                      ))}
+                      {(!deliveryStats || deliveryStats.byHubCity.length === 0) && (
+                        <tr>
+                          <td colSpan={4} className="py-6 text-center text-slate-500">
+                            Rebuild parcel-hub-service to load hub city delivery analytics.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* Live Telemetry Ticker (WebSocket + SSE unified feed) */}
         <section className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
           <div className="mb-2 flex items-center justify-between">
@@ -1560,6 +2043,25 @@ export default function HaulBoxConsole() {
                                 <span>{f.damageNotes}</span>
                               </div>
                             )}
+                            {f.osdStatus && f.osdStatus !== "MATCHED" && (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                                    STATUS_BADGE[f.osdStatus] ||
+                                    "bg-orange-950 text-orange-300"
+                                  }`}
+                                >
+                                  {f.osdStatus} (
+                                  {(f.actualSkidCount ?? 0) - (f.expectedSkidCount ?? 0) > 0
+                                    ? `+${(f.actualSkidCount ?? 0) - (f.expectedSkidCount ?? 0)}`
+                                    : (f.actualSkidCount ?? 0) - (f.expectedSkidCount ?? 0)}
+                                  ) · Manifest {f.expectedSkidCount} / Found {f.actualSkidCount}
+                                </span>
+                                {f.osdNotes && (
+                                  <span className="text-orange-200/80">{f.osdNotes}</span>
+                                )}
+                              </div>
+                            )}
                             <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                               <span>Dest: {f.destinationHub}</span>
                               {f.bayLocation && (
@@ -1609,6 +2111,19 @@ export default function HaulBoxConsole() {
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
+                                onClick={() =>
+                                  handleRecordOsd(
+                                    f.id,
+                                    f.expectedSkidCount ?? Math.max(1, skids.length)
+                                  )
+                                }
+                                className="rounded border border-orange-500/40 bg-orange-950/30 px-2 py-1 text-[11px] text-orange-200 hover:bg-orange-950/60"
+                                title="Record physical skid count (Overage / Shortage)"
+                              >
+                                OS&amp;D Count
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleAddSkid(f.id)}
                                 className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-sky-500 hover:text-white"
                                 title="Add another skid to this freight"
@@ -1630,6 +2145,13 @@ export default function HaulBoxConsole() {
                                     className="rounded bg-amber-500/20 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/35"
                                   >
                                     Repalletize
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReturnFreight(f.id)}
+                                    className="rounded bg-orange-600/25 px-2 py-1 text-[11px] font-medium text-orange-200 hover:bg-orange-600/40"
+                                  >
+                                    Return
                                   </button>
                                 </>
                               ) : (
@@ -1706,7 +2228,8 @@ export default function HaulBoxConsole() {
                                       const skidCanUnload =
                                         isInbound &&
                                         isManifestTrailerDocked &&
-                                        skid.handlingStatus !== "UNLOADED";
+                                        skid.handlingStatus !== "UNLOADED" &&
+                                        skid.handlingStatus !== "MISSING";
                                       const skidCanLoad =
                                         !isInbound &&
                                         isManifestTrailerDocked &&

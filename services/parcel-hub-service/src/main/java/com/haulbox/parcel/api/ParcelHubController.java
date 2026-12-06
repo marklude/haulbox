@@ -3,7 +3,10 @@ package com.haulbox.parcel.api;
 import com.haulbox.parcel.domain.ParcelEntity;
 import com.haulbox.parcel.domain.ParcelStatus;
 import com.haulbox.parcel.domain.ShipmentTimelineEntity;
+import com.haulbox.parcel.service.DeliveryAnalyticsService;
 import com.haulbox.parcel.service.ParcelHubService;
+import com.haulbox.parcel.service.ParcelSearchService;
+import com.haulbox.parcel.service.ParcelStateService;
 import com.haulbox.parcel.sse.ShipmentSseBroadcaster;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -17,6 +20,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -29,10 +33,22 @@ import java.util.Map;
 public class ParcelHubController {
 
     private final ParcelHubService parcelHubService;
+    private final ParcelStateService parcelStateService;
+    private final DeliveryAnalyticsService deliveryAnalyticsService;
+    private final ParcelSearchService parcelSearchService;
     private final ShipmentSseBroadcaster sseBroadcaster;
 
-    public ParcelHubController(ParcelHubService parcelHubService, ShipmentSseBroadcaster sseBroadcaster) {
+    public ParcelHubController(
+            ParcelHubService parcelHubService,
+            ParcelStateService parcelStateService,
+            DeliveryAnalyticsService deliveryAnalyticsService,
+            ParcelSearchService parcelSearchService,
+            ShipmentSseBroadcaster sseBroadcaster
+    ) {
         this.parcelHubService = parcelHubService;
+        this.parcelStateService = parcelStateService;
+        this.deliveryAnalyticsService = deliveryAnalyticsService;
+        this.parcelSearchService = parcelSearchService;
         this.sseBroadcaster = sseBroadcaster;
     }
 
@@ -71,6 +87,34 @@ public class ParcelHubController {
     ) {
         String reason = request != null ? request.reason() : "Cancelled from hub console";
         return parcelHubService.cancelCrossDock(id, reason);
+    }
+
+    @PostMapping("/parcels/{id}/deliver")
+    public ParcelEntity markDelivered(@PathVariable String id) {
+        ParcelEntity updated = parcelStateService.transitionParcel(
+                id,
+                ParcelStatus.DELIVERED,
+                null,
+                null,
+                null,
+                null,
+                "Delivered to customer"
+        );
+        deliveryAnalyticsService.refreshMetrics();
+        return updated;
+    }
+
+    @GetMapping("/search")
+    public ParcelSearchService.ParcelSearchResult search(
+            @RequestParam(name = "q", required = false, defaultValue = "") String q,
+            @RequestParam(name = "status", required = false) String status
+    ) {
+        return parcelSearchService.search(q, status);
+    }
+
+    @GetMapping("/analytics/delivery")
+    public DeliveryAnalyticsService.DeliveryAnalyticsSummary deliveryAnalytics() {
+        return deliveryAnalyticsService.getDeliveryAnalytics();
     }
 
     @GetMapping("/shipments/{trackingNumber}")

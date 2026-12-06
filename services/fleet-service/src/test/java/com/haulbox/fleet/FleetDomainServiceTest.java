@@ -172,6 +172,30 @@ class FleetDomainServiceTest {
         assertThat(loadedAfterBay.freights().getLast().handlingStatus()).isEqualTo("LOADED");
         assertThat(loadedAfterBay.manifest().getStatus()).isEqualTo("COMPLETED");
 
+        // Overage & Shortage (OS&D): manifest expects 5 skids, only 2 found -> SHORTAGE (-3)
+        ManifestService.ManifestDetails osdAdded = manifestService.addFreightItem(
+                inbound.getId(), "FRT-OSD-1", "SKU-500", "Retail Pallets", "PALLET", 50, 500.0, "HUB-EWR-01", 5
+        );
+        String osdFreightId = osdAdded.freights().getLast().id();
+        ManifestService.ManifestDetails shortage = manifestService.recordSkidVariance(
+                inbound.getId(), osdFreightId, 2, "Only 2 of 5 skids found on trailer", "PKG-HANDLER-01"
+        );
+        assertThat(shortage.freights().getLast().osdStatus()).isEqualTo("SHORTAGE");
+        assertThat(shortage.freights().getLast().expectedSkidCount()).isEqualTo(5);
+        assertThat(shortage.freights().getLast().actualSkidCount()).isEqualTo(2);
+        assertThat(shortage.manifest().getStatus()).isEqualTo("DISCREPANCY");
+        long missingCount = shortage.freights().getLast().skids().stream()
+                .filter(s -> "MISSING".equals(s.getHandlingStatus()))
+                .count();
+        assertThat(missingCount).isEqualTo(3);
+
+        // Overage: 6 skids found when 5 expected -> OVERAGE (+1) with extra skid created
+        ManifestService.ManifestDetails overage = manifestService.recordSkidVariance(
+                inbound.getId(), osdFreightId, 6, "Found 1 extra skid", "PKG-HANDLER-01"
+        );
+        assertThat(overage.freights().getLast().osdStatus()).isEqualTo("OVERAGE");
+        assertThat(overage.freights().getLast().skids()).hasSize(6);
+
         // Undocked trailer cannot load freight
         fleetDomainService.updateTrailerStatus(outbound.getId(), TrailerStatus.DEPARTED, null);
         ManifestService.ManifestDetails extra = manifestService.addFreightItem(

@@ -6,6 +6,7 @@ public enum ParcelStatus {
     CROSS_DOCK_ASSIGNED,
     LOADED_ON_TRAILER,
     DISPATCHED,
+    DELIVERED,
     HOLD_NO_CAPACITY,
     CANCELLED
 }

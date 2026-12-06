@@ -39,6 +39,7 @@ public class ManifestService {
     private final FreightItemRepository freightItemRepository;
     private final FreightSkidRepository freightSkidRepository;
     private final FleetDomainService fleetDomainService;
+    private final HandlerAnalyticsService handlerAnalyticsService;
     private final Counter freightUnloadedCounter;
     private final Counter freightLoadedCounter;
 
@@ -50,6 +51,7 @@ public class ManifestService {
             FreightItemRepository freightItemRepository,
             FreightSkidRepository freightSkidRepository,
             FleetDomainService fleetDomainService,
+            HandlerAnalyticsService handlerAnalyticsService,
             MeterRegistry meterRegistry
     ) {
         this.centerRepository = centerRepository;
@@ -59,6 +61,7 @@ public class ManifestService {
         this.freightItemRepository = freightItemRepository;
         this.freightSkidRepository = freightSkidRepository;
         this.fleetDomainService = fleetDomainService;
+        this.handlerAnalyticsService = handlerAnalyticsService;
         this.freightUnloadedCounter = Counter.builder("haulbox.fleet.freight.unloaded")
                 .description("Freight items or skids unloaded from docked inbound trailers")
                 .register(meterRegistry);
@@ -145,6 +148,10 @@ public class ManifestService {
                             item.getDamageNotes(),
                             item.getBayLocation(),
                             item.getRemediationAction(),
+                            item.getExpectedSkidCount(),
+                            item.getActualSkidCount(),
+                            item.getOsdStatus(),
+                            item.getOsdNotes(),
                             item.getScannedBy(),
                             item.getScannedAt(),
                             skids.size(),
@@ -215,9 +222,13 @@ public class ManifestService {
                 : trailer.getDestinationHub());
         item.setHandlingStatus(initialStatus);
 
+        int count = Math.max(1, Math.min(20, skidCount));
+        item.setExpectedSkidCount(count);
+        item.setActualSkidCount(count);
+        item.setOsdStatus("MATCHED");
+
         FreightItemEntity savedItem = freightItemRepository.save(item);
 
-        int count = Math.max(1, Math.min(20, skidCount));
         double perSkidWeight = Math.round((weightKg / count) * 10.0) / 10.0;
         for (int i = 1; i <= count; i++) {
             FreightSkidEntity skid = new FreightSkidEntity();
@@ -307,7 +318,7 @@ public class ManifestService {
         double remainingWeight = 0.0;
         if (!skids.isEmpty()) {
             for (FreightSkidEntity skid : skids) {
-                if (!"UNLOADED".equals(skid.getHandlingStatus())) {
+                if (!"UNLOADED".equals(skid.getHandlingStatus()) && !"MISSING".equals(skid.getHandlingStatus())) {
                     skid.setHandlingStatus("UNLOADED");
                     skid.setScannedBy(op);
                     skid.setScannedAt(now);
@@ -388,7 +399,9 @@ public class ManifestService {
         trailer.setCurrentWeightKg(Math.max(0.0, trailer.getCurrentWeightKg() - skid.getWeightKg()));
 
         List<FreightSkidEntity> allSkids = freightSkidRepository.findByFreightIdOrderBySkidNumberAsc(freightId);
-        boolean allUnloaded = allSkids.stream().allMatch(s -> "UNLOADED".equals(s.getHandlingStatus()));
+        boolean allUnloaded = allSkids.stream()
+                .filter(s -> !"MISSING".equals(s.getHandlingStatus()))
+                .allMatch(s -> "UNLOADED".equals(s.getHandlingStatus()));
         if (allUnloaded) {
             item.setHandlingStatus("UNLOADED");
             item.setScannedBy(op);
@@ -480,6 +493,7 @@ public class ManifestService {
         recalculateManifest(manifest);
 
         freightLoadedCounter.increment();
+        handlerAnalyticsService.recordBillLoaded(op);
         fleetDomainService.publishTrailerEvent("TRAILER_FREIGHT_LOADED", savedTrailer);
         return getOrCreateManifest(trailerId);
     }
@@ -539,6 +553,7 @@ public class ManifestService {
             item.setScannedAt(now);
             freightItemRepository.save(item);
             trailer.setParcelCount(trailer.getParcelCount() + item.getQuantity());
+            handlerAnalyticsService.recordBillLoaded(op);
         }
 
         TrailerEntity savedTrailer = trailerRepository.save(trailer);
@@ -548,6 +563,7 @@ public class ManifestService {
         recalculateManifest(manifest);
 
         freightLoadedCounter.increment();
+        handlerAnalyticsService.recordSkidHandled(op);
         fleetDomainService.publishTrailerEvent("TRAILER_SKID_LOADED", savedTrailer);
         return getOrCreateManifest(trailerId);
     }
@@ -570,6 +586,9 @@ public class ManifestService {
 
         item.setHandlingStatus("DAMAGED");
         item.setDamageNotes(notes);
+        if (item.getDamagedAt() == null) {
+            item.setDamagedAt(now);
+        }
         item.setScannedBy(op);
         item.setScannedAt(now);
         freightItemRepository.save(item);
@@ -590,6 +609,7 @@ public class ManifestService {
         recalculateManifest(manifest);
 
         fleetDomainService.publishTrailerEvent("TRAILER_FREIGHT_DAMAGED", trailer);
+        handlerAnalyticsService.refreshGauges();
         return getOrCreateManifest(trailerId);
     }
 
@@ -621,6 +641,9 @@ public class ManifestService {
 
         item.setHandlingStatus("DAMAGED");
         item.setDamageNotes("Skid " + skid.getSkidNumber() + ": " + notes);
+        if (item.getDamagedAt() == null) {
+            item.setDamagedAt(now);
+        }
         item.setScannedBy(op);
         item.setScannedAt(now);
         freightItemRepository.save(item);
@@ -630,6 +653,7 @@ public class ManifestService {
         recalculateManifest(manifest);
 
         fleetDomainService.publishTrailerEvent("TRAILER_SKID_DAMAGED", trailer);
+        handlerAnalyticsService.refreshGauges();
         return getOrCreateManifest(trailerId);
     }
 
@@ -665,6 +689,7 @@ public class ManifestService {
         item.setRemediationAction(normalizedAction);
         item.setBayLocation(resolvedBay);
         item.setDamageNotes(null);
+        item.setRemediatedAt(now);
         item.setScannedBy(handler);
         item.setScannedAt(now);
         freightItemRepository.save(item);
@@ -687,6 +712,7 @@ public class ManifestService {
         recalculateManifest(manifest);
 
         fleetDomainService.publishTrailerEvent("TRAILER_FREIGHT_" + normalizedAction, trailer);
+        handlerAnalyticsService.refreshGauges();
         return getOrCreateManifest(trailerId);
     }
 
@@ -738,6 +764,7 @@ public class ManifestService {
             item.setRemediationAction(normalizedAction);
             item.setBayLocation(resolvedBay);
             item.setDamageNotes(null);
+            item.setRemediatedAt(now);
             item.setScannedBy(handler);
             item.setScannedAt(now);
             freightItemRepository.save(item);
@@ -748,6 +775,40 @@ public class ManifestService {
         recalculateManifest(manifest);
 
         fleetDomainService.publishTrailerEvent("TRAILER_SKID_" + normalizedAction, trailer);
+        handlerAnalyticsService.refreshGauges();
+        return getOrCreateManifest(trailerId);
+    }
+
+    /**
+     * Marks a damaged/rejected freight item as RETURNED to origin/shipper and records return timestamp.
+     */
+    @Transactional
+    public ManifestDetails markFreightReturned(String trailerId, String freightId, String reason, String handlerId) {
+        TrailerEntity trailer = trailerRepository.findById(trailerId)
+                .orElseThrow(() -> new IllegalArgumentException("Trailer not found: " + trailerId));
+
+        FreightItemEntity item = freightItemRepository.findById(freightId)
+                .filter(f -> f.getTrailerId().equals(trailerId))
+                .orElseThrow(() -> new IllegalArgumentException("Freight item not found on trailer: " + freightId));
+
+        String handler = (handlerId != null && !handlerId.isBlank()) ? handlerId : "PKG-HANDLER-01";
+        Instant now = Instant.now();
+
+        item.setHandlingStatus("RETURNED");
+        item.setReturnedAt(now);
+        if (reason != null && !reason.isBlank()) {
+            item.setDamageNotes(reason.trim());
+        }
+        item.setScannedBy(handler);
+        item.setScannedAt(now);
+        freightItemRepository.save(item);
+
+        TrailerManifestEntity manifest = manifestRepository.findByTrailerId(trailerId)
+                .orElseThrow(() -> new IllegalStateException("Manifest missing for trailer: " + trailerId));
+        recalculateManifest(manifest);
+
+        fleetDomainService.publishTrailerEvent("TRAILER_FREIGHT_RETURNED", trailer);
+        handlerAnalyticsService.refreshGauges();
         return getOrCreateManifest(trailerId);
     }
 
@@ -828,6 +889,113 @@ public class ManifestService {
         return getOrCreateManifest(trailerId);
     }
 
+    /**
+     * Records physical skid count vs manifest expected skid count (OS&D: Overage, Shortage, or Matched).
+     * Example: manifest lists 5 skids, only 2 found -> SHORTAGE (-3), marks 3 skids MISSING.
+     * Example: manifest lists 3 skids, 5 found -> OVERAGE (+2), creates 2 overage skid records.
+     */
+    @Transactional
+    public ManifestDetails recordSkidVariance(
+            String trailerId,
+            String freightId,
+            int actualSkidCount,
+            String notes,
+            String handlerId
+    ) {
+        if (actualSkidCount < 0) {
+            throw new IllegalArgumentException("Actual skid count cannot be negative");
+        }
+        TrailerEntity trailer = trailerRepository.findById(trailerId)
+                .orElseThrow(() -> new IllegalArgumentException("Trailer not found: " + trailerId));
+
+        FreightItemEntity item = freightItemRepository.findById(freightId)
+                .filter(f -> f.getTrailerId().equals(trailerId))
+                .orElseThrow(() -> new IllegalArgumentException("Freight item not found on trailer: " + freightId));
+
+        String handler = (handlerId != null && !handlerId.isBlank()) ? handlerId : "PKG-HANDLER-01";
+        Instant now = Instant.now();
+
+        int expected = Math.max(1, item.getExpectedSkidCount());
+        int delta = actualSkidCount - expected;
+        String osdStatus;
+        if (delta < 0) {
+            osdStatus = "SHORTAGE";
+        } else if (delta > 0) {
+            osdStatus = "OVERAGE";
+        } else {
+            osdStatus = "MATCHED";
+        }
+
+        String defaultNote = switch (osdStatus) {
+            case "SHORTAGE" -> "Manifest lists " + expected + " skids; only " + actualSkidCount + " found (" + Math.abs(delta) + " short)";
+            case "OVERAGE" -> "Manifest lists " + expected + " skids; " + actualSkidCount + " found (+" + delta + " overage)";
+            default -> "Physical skid count matches manifest (" + expected + " skids)";
+        };
+
+        item.setActualSkidCount(actualSkidCount);
+        item.setOsdStatus(osdStatus);
+        item.setOsdNotes((notes != null && !notes.isBlank()) ? notes.trim() : defaultNote);
+        item.setScannedBy(handler);
+        item.setScannedAt(now);
+        freightItemRepository.save(item);
+
+        // Reconcile skid records to reflect shortage (MISSING) or overage (extra skids)
+        List<FreightSkidEntity> existingSkids = freightSkidRepository.findByFreightIdOrderBySkidNumberAsc(freightId);
+        String defaultStatus = trailer.getDirection() == TrailerDirection.INBOUND ? "ON_TRAILER" : "STAGED";
+
+        if ("SHORTAGE".equals(osdStatus)) {
+            int keepPresent = actualSkidCount;
+            for (int i = 0; i < existingSkids.size(); i++) {
+                FreightSkidEntity skid = existingSkids.get(i);
+                if (i >= keepPresent && !"UNLOADED".equals(skid.getHandlingStatus()) && !"LOADED".equals(skid.getHandlingStatus())) {
+                    skid.setHandlingStatus("MISSING");
+                    skid.setScannedBy(handler);
+                    skid.setScannedAt(now);
+                    freightSkidRepository.save(skid);
+                }
+            }
+        } else if ("OVERAGE".equals(osdStatus)) {
+            // Restore any previously MISSING skids first
+            for (FreightSkidEntity skid : existingSkids) {
+                if ("MISSING".equals(skid.getHandlingStatus())) {
+                    skid.setHandlingStatus(defaultStatus);
+                    freightSkidRepository.save(skid);
+                }
+            }
+            int toAdd = actualSkidCount - existingSkids.size();
+            double avgWeight = existingSkids.isEmpty()
+                    ? Math.round((item.getWeightKg() / Math.max(1, expected)) * 10.0) / 10.0
+                    : existingSkids.getFirst().getWeightKg();
+            for (int i = 1; i <= toAdd; i++) {
+                FreightSkidEntity extra = new FreightSkidEntity();
+                extra.setFreightId(item.getId());
+                extra.setSkidNumber(item.getFreightCode().replace("FRT-", "SKD-") + "-OV" + i);
+                extra.setBarcode("SSCC-OV" + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase());
+                extra.setWeightKg(avgWeight);
+                extra.setDimensionsCm("120x100x140");
+                extra.setStackable(true);
+                extra.setHandlingStatus(defaultStatus);
+                extra.setScannedBy(handler);
+                extra.setScannedAt(now);
+                freightSkidRepository.save(extra);
+            }
+        } else {
+            for (FreightSkidEntity skid : existingSkids) {
+                if ("MISSING".equals(skid.getHandlingStatus())) {
+                    skid.setHandlingStatus(defaultStatus);
+                    freightSkidRepository.save(skid);
+                }
+            }
+        }
+
+        TrailerManifestEntity manifest = manifestRepository.findByTrailerId(trailerId)
+                .orElseThrow(() -> new IllegalStateException("Manifest missing for trailer: " + trailerId));
+        recalculateManifest(manifest);
+
+        fleetDomainService.publishTrailerEvent("TRAILER_FREIGHT_" + osdStatus, trailer);
+        return getOrCreateManifest(trailerId);
+    }
+
     private String normalizeRemediationAction(String action) {
         if (action == null || action.isBlank()) {
             return "REWRAPPED";
@@ -896,8 +1064,12 @@ public class ManifestService {
         manifest.setTotalWeightKg(totalWeight);
         manifest.setProcessedWeightKg(processedWeight);
 
-        boolean hasDamaged = items.stream().anyMatch(i -> "DAMAGED".equals(i.getHandlingStatus()));
-        if (hasDamaged) {
+        boolean hasDiscrepancy = items.stream().anyMatch(i ->
+                "DAMAGED".equals(i.getHandlingStatus())
+                        || "SHORTAGE".equals(i.getOsdStatus())
+                        || "OVERAGE".equals(i.getOsdStatus())
+        );
+        if (hasDiscrepancy) {
             manifest.setStatus("DISCREPANCY");
         } else if (total > 0 && processed == total) {
             manifest.setStatus("COMPLETED");
@@ -935,6 +1107,10 @@ public class ManifestService {
             String damageNotes,
             String bayLocation,
             String remediationAction,
+            int expectedSkidCount,
+            int actualSkidCount,
+            String osdStatus,
+            String osdNotes,
             String scannedBy,
             Instant scannedAt,
             int skidCount,

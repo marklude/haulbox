@@ -62,6 +62,27 @@ public class FreightItemEntity {
     @Column(name = "remediation_action", length = 32)
     private String remediationAction;
 
+    @Column(name = "expected_skid_count", nullable = false)
+    private int expectedSkidCount = 1;
+
+    @Column(name = "actual_skid_count", nullable = false)
+    private int actualSkidCount = 1;
+
+    @Column(name = "osd_status", nullable = false, length = 24)
+    private String osdStatus = "MATCHED";
+
+    @Column(name = "osd_notes", columnDefinition = "TEXT")
+    private String osdNotes;
+
+    @Column(name = "damaged_at")
+    private Instant damagedAt;
+
+    @Column(name = "remediated_at")
+    private Instant remediatedAt;
+
+    @Column(name = "returned_at")
+    private Instant returnedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -107,5 +128,19 @@ public class FreightItemEntity {
     public void setBayLocation(String bayLocation) { this.bayLocation = bayLocation; }
     public String getRemediationAction() { return remediationAction; }
     public void setRemediationAction(String remediationAction) { this.remediationAction = remediationAction; }
+    public int getExpectedSkidCount() { return expectedSkidCount; }
+    public void setExpectedSkidCount(int expectedSkidCount) { this.expectedSkidCount = expectedSkidCount; }
+    public int getActualSkidCount() { return actualSkidCount; }
+    public void setActualSkidCount(int actualSkidCount) { this.actualSkidCount = actualSkidCount; }
+    public String getOsdStatus() { return osdStatus; }
+    public void setOsdStatus(String osdStatus) { this.osdStatus = osdStatus; }
+    public String getOsdNotes() { return osdNotes; }
+    public void setOsdNotes(String osdNotes) { this.osdNotes = osdNotes; }
+    public Instant getDamagedAt() { return damagedAt; }
+    public void setDamagedAt(Instant damagedAt) { this.damagedAt = damagedAt; }
+    public Instant getRemediatedAt() { return remediatedAt; }
+    public void setRemediatedAt(Instant remediatedAt) { this.remediatedAt = remediatedAt; }
+    public Instant getReturnedAt() { return returnedAt; }
+    public void setReturnedAt(Instant returnedAt) { this.returnedAt = returnedAt; }
     public Instant getCreatedAt() { return createdAt; }
 }

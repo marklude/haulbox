@@ -7,4 +7,5 @@ web/out/
 infra/certs/generated/
 .idea/
 *.iml
+*.zip
 .DS_Store

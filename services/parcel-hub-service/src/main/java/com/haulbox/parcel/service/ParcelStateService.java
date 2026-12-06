@@ -72,6 +72,7 @@ public class ParcelStateService {
         parcel.setCustomerName(customerName);
         parcel.setOriginHub(originHub);
         parcel.setDestinationHub(destinationHub);
+        parcel.setDestinationCity(DeliveryAnalyticsService.resolveHubCity(destinationHub));
         parcel.setWeightKg(weightKg);
         parcel.setPriority(priority != null && !priority.isBlank() ? priority : "STANDARD");
         parcel.setInboundDockDoor(inboundDockDoor != null && !inboundDockDoor.isBlank() ? inboundDockDoor : "IN-01");
@@ -100,6 +101,9 @@ public class ParcelStateService {
                 .orElseThrow(() -> new IllegalArgumentException("Parcel not found: " + parcelId));
 
         parcel.setStatus(newStatus);
+        if (newStatus == ParcelStatus.DELIVERED && parcel.getDeliveredAt() == null) {
+            parcel.setDeliveredAt(Instant.now());
+        }
         if (outboundTrailerId != null) {
             parcel.setOutboundTrailerId(outboundTrailerId);
         }

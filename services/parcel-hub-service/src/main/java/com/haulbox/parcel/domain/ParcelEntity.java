@@ -32,6 +32,9 @@ public class ParcelEntity {
     @Column(name = "destination_hub", nullable = false, length = 64)
     private String destinationHub;
 
+    @Column(name = "destination_city", length = 64)
+    private String destinationCity;
+
     @Column(name = "weight_kg", nullable = false)
     private double weightKg;
 
@@ -59,6 +62,9 @@ public class ParcelEntity {
 
     @Column(name = "estimated_departure")
     private Instant estimatedDeparture;
+
+    @Column(name = "delivered_at")
+    private Instant deliveredAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -91,6 +97,8 @@ public class ParcelEntity {
     public void setOriginHub(String originHub) { this.originHub = originHub; }
     public String getDestinationHub() { return destinationHub; }
     public void setDestinationHub(String destinationHub) { this.destinationHub = destinationHub; }
+    public String getDestinationCity() { return destinationCity; }
+    public void setDestinationCity(String destinationCity) { this.destinationCity = destinationCity; }
     public double getWeightKg() { return weightKg; }
     public void setWeightKg(double weightKg) { this.weightKg = weightKg; }
     public String getPriority() { return priority; }
@@ -109,6 +117,8 @@ public class ParcelEntity {
     public void setWorkflowId(String workflowId) { this.workflowId = workflowId; }
     public Instant getEstimatedDeparture() { return estimatedDeparture; }
     public void setEstimatedDeparture(Instant estimatedDeparture) { this.estimatedDeparture = estimatedDeparture; }
+    public Instant getDeliveredAt() { return deliveredAt; }
+    public void setDeliveredAt(Instant deliveredAt) { this.deliveredAt = deliveredAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }
