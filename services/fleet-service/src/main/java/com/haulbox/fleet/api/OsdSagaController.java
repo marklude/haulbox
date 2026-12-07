@@ -71,6 +71,9 @@ public class OsdSagaController {
             @PathVariable String id,
             @Valid @RequestBody TransitionClaimRequest request
     ) {
+        if (request.mode() == OsdClaimSagaService.ConcurrencyMode.UNSAFE_NO_LOCK) {
+            throw new IllegalArgumentException("Unsafe transitions are only available in the benchmark");
+        }
         return sagaService.transitionClaim(
                 id,
                 request.targetStage(),

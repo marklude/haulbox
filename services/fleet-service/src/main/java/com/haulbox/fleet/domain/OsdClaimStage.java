@@ -26,6 +26,6 @@ public enum OsdClaimStage {
         if (target == COMPENSATED) {
             return this != COMPENSATED;
         }
-        return target.rank > this.rank;
+        return target.rank == this.rank + 1;
     }
 }

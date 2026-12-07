@@ -83,7 +83,7 @@ public class OsdClaimSagaService {
                 .description("Optimistic concurrency CAS retries")
                 .register(meterRegistry);
         this.dbLockHoldTimer = Timer.builder("haulbox.osd.db.lock.hold")
-                .description("Database transaction/lock-hold duration for OS&D claim mutations")
+                .description("OS&D transaction duration including acquisition, lock waits, and commit")
                 .register(meterRegistry);
     }
 
@@ -190,7 +190,15 @@ public class OsdClaimSagaService {
         if (claim == null) {
             return new TransitionOutcome(null, "IGNORED_UNKNOWN_FREIGHT", 0, 0.0, false, false);
         }
-        OsdClaimStage target = OsdClaimStage.valueOf(event.targetStage());
+        boolean hubScan = "OSD_HUB_SCAN_RECORDED".equals(event.eventType());
+        OsdClaimStage target = hubScan ? null : OsdClaimStage.valueOf(event.targetStage());
+        String eventKey = event.idempotencyKey();
+        if (eventKey == null || eventKey.isBlank()) {
+            eventKey = event.eventId();
+        }
+        if (eventKey == null || eventKey.isBlank()) {
+            throw new IllegalArgumentException("OS&D Kafka event requires an idempotency key or event ID");
+        }
         return executeOptimisticWithRetries(
                 claim.getId(),
                 target,
@@ -199,8 +207,8 @@ public class OsdClaimSagaService {
                 event.liableParty(),
                 event.refundAmountUsd() > 0 ? event.refundAmountUsd() : null,
                 event.notes(),
-                event.idempotencyKey(),
-                false
+                eventKey,
+                hubScan
         );
     }
 
@@ -269,7 +277,8 @@ public class OsdClaimSagaService {
                 ledgerAfter,
                 duplicateDelivery.deduplicated(),
                 staleOutOfOrder.regressionBlocked(),
-                ledgerAfter <= Math.max(1, ledgerBefore) && after.getStageRank() >= before.getStageRank()
+                duplicateDelivery.deduplicated() && staleOutOfOrder.regressionBlocked()
+                        && ledgerAfter == 1 && after.getSagaStage() == OsdClaimStage.REFUND_DISPATCHED
         );
     }
 
@@ -477,18 +486,19 @@ public class OsdClaimSagaService {
             boolean incrementScan,
             boolean writeOutbox
     ) {
+        String mutationKey = idempotencyKey == null || idempotencyKey.isBlank()
+                ? UUID.randomUUID().toString()
+                : idempotencyKey;
         // 1. Idempotency key deduplication guard
-        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-            if (idempotencyKeyRepository.existsById(idempotencyKey)) {
-                idempotencyHitCounter.increment();
-                return new TransitionOutcome(claim, "DEDUPLICATED_IDEMPOTENCY", 0, 0.0, true, false);
-            }
+        if (idempotencyKey != null && !idempotencyKey.isBlank() && idempotencyKeyRepository.existsById(mutationKey)) {
+            idempotencyHitCounter.increment();
+            return new TransitionOutcome(claim, "DEDUPLICATED_IDEMPOTENCY", 0, 0.0, true, false);
         }
 
         // 2. Monotonic Saga state transition guard (never regress to an earlier stage)
         if (targetStage != null && targetStage != claim.getSagaStage() && !claim.getSagaStage().canTransitionTo(targetStage)) {
             monotonicGuardRejectedCounter.increment();
-            recordIdempotencyKey(idempotencyKey, claim.getFreightId(), "REJECTED_REGRESSION", "BLOCKED");
+            recordIdempotencyKey(mutationKey, claim.getFreightId(), "REJECTED_REGRESSION", "BLOCKED");
             return new TransitionOutcome(claim, "BLOCKED_MONOTONIC_REGRESSION", 0, 0.0, false, true);
         }
 
@@ -524,7 +534,7 @@ public class OsdClaimSagaService {
             RefundLedgerEntity ledger = new RefundLedgerEntity();
             ledger.setClaimId(claim.getId());
             ledger.setFreightId(claim.getFreightId());
-            ledger.setIdempotencyKey(idempotencyKey);
+            ledger.setIdempotencyKey(mutationKey);
             ledger.setPayoutType("REFUND");
             ledger.setAmountUsd(claim.getRefundAmountUsd());
             ledger.setStatus("DISPATCHED");
@@ -534,7 +544,7 @@ public class OsdClaimSagaService {
             RefundLedgerEntity reversal = new RefundLedgerEntity();
             reversal.setClaimId(claim.getId());
             reversal.setFreightId(claim.getFreightId());
-            reversal.setIdempotencyKey(idempotencyKey);
+            reversal.setIdempotencyKey(mutationKey);
             reversal.setPayoutType("REVERSAL");
             reversal.setAmountUsd(-claim.getRefundAmountUsd());
             reversal.setStatus("REVERSED");
@@ -544,12 +554,12 @@ public class OsdClaimSagaService {
         OsdClaimEntity saved = claimRepository.saveAndFlush(claim);
 
         // 5. Persist idempotency key in same ACID transaction
-        recordIdempotencyKey(idempotencyKey, saved.getFreightId(), eventType, "APPLIED");
+        recordIdempotencyKey(mutationKey, saved.getFreightId(), eventType, "APPLIED");
 
         // 6. Write Transactional Outbox event in same ACID transaction (zero dual-write!)
         if (writeOutbox) {
             OsdClaimEvent event = OsdClaimEvent.of(
-                    idempotencyKey,
+                    mutationKey,
                     saved.getId(),
                     saved.getFreightId(),
                     eventType,

@@ -2,6 +2,8 @@ package com.haulbox.fleet.kafka;
 
 import com.haulbox.common.event.OsdClaimEvent;
 import com.haulbox.fleet.service.OsdClaimSagaService;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,9 +24,14 @@ public class OsdKafkaConsumer {
     private static final Logger log = LoggerFactory.getLogger(OsdKafkaConsumer.class);
 
     private final OsdClaimSagaService osdClaimSagaService;
+    private final Timer processingTimer;
 
-    public OsdKafkaConsumer(OsdClaimSagaService osdClaimSagaService) {
+    public OsdKafkaConsumer(OsdClaimSagaService osdClaimSagaService, MeterRegistry meterRegistry) {
         this.osdClaimSagaService = osdClaimSagaService;
+        this.processingTimer = Timer.builder("haulbox.osd.kafka.processing")
+                .description("Kafka listener time through Saga processing and acknowledgment invocation")
+                .publishPercentileHistogram()
+                .register(meterRegistry);
     }
 
     @KafkaListener(
@@ -38,9 +45,11 @@ public class OsdKafkaConsumer {
             @Header(KafkaHeaders.OFFSET) long offset,
             Acknowledgment acknowledgment
     ) {
-        OsdClaimSagaService.TransitionOutcome result = osdClaimSagaService.processKafkaEvent(event);
-        log.info("Consumed OS&D event partition={} offset={} freight={} stage={} outcome={}",
-                partition, offset, event.freightId(), event.targetStage(), result.outcome());
-        acknowledgment.acknowledge();
+        processingTimer.record(() -> {
+            OsdClaimSagaService.TransitionOutcome result = osdClaimSagaService.processKafkaEvent(event);
+            log.info("Consumed OS&D event partition={} offset={} freight={} stage={} outcome={}",
+                    partition, offset, event.freightId(), event.targetStage(), result.outcome());
+            acknowledgment.acknowledge();
+        });
     }
 }

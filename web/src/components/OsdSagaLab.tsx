@@ -49,7 +49,7 @@ const MODE_LABEL: Record<string, string> = {
   UNSAFE_NO_LOCK: "Unprotected Baseline",
   PESSIMISTIC_LOCK: "Row Locking",
   OPTIMISTIC_OUTBOX: "Versioned Retries + Queue",
-  KAFKA_PARTITIONED_SAGA: "Partition-Keyed Saga (Kafka Order)",
+  KAFKA_PARTITIONED_SAGA: "In-Process Per-Claim Lane",
 };
 
 function nextStageOf(stage: OsdClaimStage): OsdClaimStage | null {
@@ -158,6 +158,7 @@ export default function OsdSagaLab() {
 
   const handleDuplicateCheck = async (claimId: string) => {
     setError(null);
+    setChaosReport(null);
     try {
       const report = await fleetApi.simulateKafkaChaos(claimId);
       setChaosReport(report);
@@ -266,12 +267,19 @@ export default function OsdSagaLab() {
         </form>
 
         {chaosReport && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2.5 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
-              <ShieldCheck className="h-4 w-4" />
-              Duplicate &amp; out-of-order protection verified for {chaosReport.freightId} —{" "}
-              {chaosReport.refundLedgerAfter} payout issued, no duplicate charges or status rollbacks.
-            </span>
+          <div role="status" className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs">
+            <div className="space-y-1">
+              <p className={`flex items-center gap-1.5 font-medium ${chaosReport.invariantsHeld ? "text-emerald-300" : "text-rose-300"}`}>
+                {chaosReport.invariantsHeld ? <ShieldCheck className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+                {chaosReport.invariantsHeld ? "Replay simulation passed" : "Replay simulation failed"} · {chaosReport.freightId}
+              </p>
+              <p className="text-slate-300">
+                Refund ledger {chaosReport.refundLedgerBefore} → {chaosReport.refundLedgerAfter} · {STAGE_LABEL[chaosReport.stageBefore]} → {STAGE_LABEL[chaosReport.stageAfter]}
+              </p>
+              <p className="text-slate-400">
+                Duplicate delivery {chaosReport.duplicateBlocked ? "deduplicated" : "failed the check"} · Stale attribution {chaosReport.regressionBlocked ? "blocked" : "failed the check"}
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setChaosReport(null)}
@@ -341,14 +349,16 @@ export default function OsdSagaLab() {
                             {STAGE_LABEL[next]}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleDuplicateCheck(c.id)}
-                          className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700 hover:text-white"
-                          title="Verify duplicate & out-of-order event protection"
-                        >
-                          <Zap className="h-3 w-3" /> Verify Safety
-                        </button>
+                        {(c.sagaStage === "LIABILITY_RESOLVED" || c.sagaStage === "REFUND_DISPATCHED") && (
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicateCheck(c.id)}
+                            className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700 hover:text-white"
+                            title="Simulate a refund, its redelivery, and a late hub attribution"
+                          >
+                            <Zap className="h-3 w-3" /> Simulate Replay
+                          </button>
+                        )}
                         {c.sagaStage !== "COMPENSATED" && (
                           <button
                             type="button"
@@ -441,56 +451,67 @@ export default function OsdSagaLab() {
               </div>
 
               {benchmark && (
-                <div className="overflow-x-auto rounded-lg border border-slate-800">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800 bg-slate-950 text-[11px] uppercase text-slate-400">
-                      <tr>
-                        <th className="px-3 py-2">Strategy</th>
-                        <th className="px-3 py-2">Lost Updates</th>
-                        <th className="px-3 py-2">Duplicate Refunds</th>
-                        <th className="px-3 py-2">p99 Latency</th>
-                        <th className="px-3 py-2">Avg Lock Time</th>
-                        <th className="px-3 py-2 text-right">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/70 font-mono">
-                      {benchmark.results.map((r) => (
-                        <tr key={r.mode}>
-                          <td className="px-3 py-2 font-sans font-medium text-white">
-                            {MODE_LABEL[r.mode] || r.mode}
-                          </td>
-                          <td
-                            className={`px-3 py-2 ${
-                              r.lostUpdates > 0 ? "text-rose-400" : "text-emerald-400"
-                            }`}
-                          >
-                            {r.lostUpdates}
-                          </td>
-                          <td
-                            className={`px-3 py-2 ${
-                              r.duplicateRefunds > 0 ? "text-rose-400" : "text-emerald-400"
-                            }`}
-                          >
-                            {r.duplicateRefunds}
-                          </td>
-                          <td className="px-3 py-2 text-slate-200">{r.p99LatencyMs}ms</td>
-                          <td className="px-3 py-2 text-slate-200">{r.avgLockHoldMs}ms</td>
-                          <td className="px-3 py-2 text-right">
-                            {r.dataSafe ? (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-[10px] text-emerald-300">
-                                <CheckCircle2 className="h-3 w-3" /> Safe
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] text-rose-300">
-                                <AlertTriangle className="h-3 w-3" /> Data Loss
-                              </span>
-                            )}
-                          </td>
+                <>
+                  <p className="text-[11px] text-slate-300">
+                    {benchmark.scanBurstSize} scan attempts and {benchmark.refundBurstSize} refund attempts per strategy, all on one freight ID. Processing p99 measures direct Saga calls. Transaction time includes lock waits and application work.
+                  </p>
+                  <div className="overflow-x-auto rounded-lg border border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 bg-slate-950 text-[11px] uppercase text-slate-400">
+                        <tr>
+                          <th className="px-3 py-2">Strategy</th>
+                          <th className="px-3 py-2">Scans Saved</th>
+                          <th className="px-3 py-2">Lost Updates</th>
+                          <th className="px-3 py-2">Duplicate Refunds</th>
+                          <th className="px-3 py-2">Retries</th>
+                          <th className="px-3 py-2">Processing p99</th>
+                          <th className="px-3 py-2">Transaction Avg / Max</th>
+                          <th className="px-3 py-2">Throughput</th>
+                          <th className="px-3 py-2 text-right">Data Checks</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 font-mono">
+                        {benchmark.results.map((r) => (
+                          <tr key={r.mode}>
+                            <td className="px-3 py-2 font-sans font-medium text-white">
+                              {MODE_LABEL[r.mode] || r.mode}
+                            </td>
+                            <td className="px-3 py-2 text-slate-200">{r.actualScans}/{r.expectedScans}</td>
+                            <td
+                              className={`px-3 py-2 ${
+                                r.lostUpdates > 0 ? "text-rose-400" : "text-emerald-400"
+                              }`}
+                            >
+                              {r.lostUpdates}
+                            </td>
+                            <td
+                              className={`px-3 py-2 ${
+                                r.duplicateRefunds > 0 ? "text-rose-400" : "text-emerald-400"
+                              }`}
+                            >
+                              {r.duplicateRefunds}
+                            </td>
+                            <td className="px-3 py-2 text-slate-200">{r.optimisticRetries}</td>
+                            <td className="px-3 py-2 text-slate-200">{r.p99LatencyMs}ms</td>
+                            <td className="px-3 py-2 text-slate-200">{r.avgLockHoldMs} / {r.maxLockHoldMs}ms</td>
+                            <td className="px-3 py-2 text-slate-200">{r.throughputRps} req/s</td>
+                            <td className="px-3 py-2 text-right">
+                              {r.dataSafe ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-[10px] text-emerald-300">
+                                  <CheckCircle2 className="h-3 w-3" /> Safe
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] text-rose-300">
+                                  <AlertTriangle className="h-3 w-3" /> Failed{r.errors > 0 ? ` (${r.errors} errors)` : ""}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </div>
 

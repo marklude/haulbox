@@ -76,7 +76,11 @@ public class OsdBenchmarkService {
                 425.00,
                 "Concurrency benchmark (" + mode.name() + ")"
         );
-        // Advance to LIABILITY_RESOLVED so refund triggers are valid transitions
+        sagaService.transitionClaim(
+                claim.getId(), OsdClaimStage.HUB_ATTRIBUTION, "HUB-ORD-01", "HBX-TRL-4821", null,
+                null, null, "bench-attribution-" + claim.getId(), OsdClaimSagaService.ConcurrencyMode.PESSIMISTIC_LOCK, false
+        );
+        // Advance through attribution before making refund triggers concurrent.
         sagaService.transitionClaim(
                 claim.getId(), OsdClaimStage.LIABILITY_RESOLVED, "HUB-ORD-01", "HBX-TRL-4821", "CARRIER",
                 425.00, "Benchmark ready", "bench-prep-" + claim.getId(), OsdClaimSagaService.ConcurrencyMode.PESSIMISTIC_LOCK, false
@@ -176,8 +180,9 @@ public class OsdBenchmarkService {
         double maxLockHold = lockHoldsMs.stream().mapToDouble(Double::doubleValue).max().orElse(0.0);
         double throughputRps = totalDurationMs > 0 ? (totalRequests / (totalDurationMs / 1000.0)) : 0.0;
 
-        boolean dataSafe = (lostUpdates == 0) && (duplicateRefunds == 0) && (failures.get() == 0);
-        boolean passedSla = dataSafe && (p99 <= P99_SLA_MS) && (avgLockHold <= LOCK_HOLD_SLA_MS);
+        boolean dataSafe = actualScans == scanBurstSize && refundEntries == 1 && failures.get() == 0
+                && finalClaim.getSagaStage() == OsdClaimStage.REFUND_DISPATCHED && finalClaim.isRefundIssued();
+        boolean passedSla = dataSafe && p99 < P99_SLA_MS && maxLockHold < LOCK_HOLD_SLA_MS;
 
         // Clean up temporary benchmark claim row so the main claims table stays tidy
         claimRepository.deleteById(claim.getId());
@@ -210,7 +215,7 @@ public class OsdBenchmarkService {
             CandidateBenchmarkResult partitioned
     ) {
         if (partitioned.passedSla()) {
-            return "KAFKA_PARTITIONED_SAGA (Per-freightId ordering: 0 retries, lowest p99 & DB lock hold)";
+            return "KAFKA_PARTITIONED_SAGA (in-process per-claim lane met the local benchmark thresholds)";
         }
         if (optimistic.passedSla() && (!pessimistic.passedSla() || optimistic.avgLockHoldMs() <= pessimistic.avgLockHoldMs())) {
             return "OPTIMISTIC_OUTBOX (Lower DB lock-hold & atomic Kafka outbox)";
@@ -218,7 +223,7 @@ public class OsdBenchmarkService {
         if (pessimistic.passedSla()) {
             return "PESSIMISTIC_LOCK (Zero retries under extreme single-key contention)";
         }
-        return "KAFKA_PARTITIONED_SAGA";
+        return "No candidate met both local benchmark thresholds";
     }
 
     private void awaitLatch(CountDownLatch latch) {

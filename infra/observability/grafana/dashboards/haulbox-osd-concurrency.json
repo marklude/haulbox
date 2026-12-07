@@ -1,0 +1,266 @@
+{
+  "id": null,
+  "uid": "haulbox-osd-concurrency",
+  "title": "HaulBox OS&D Concurrency & SLA Metrics",
+  "tags": ["haulbox", "osd", "concurrency", "saga", "kafka", "sla"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Kafka Consumer p99 (Target < 150 ms)",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 2,
+          "noValue": "0 ms",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 100 },
+              { "color": "red", "value": 150 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(haulbox_osd_kafka_processing_seconds_bucket[5m])) by (le)) * 1000",
+          "legendFormat": "p99 (ms)"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "DB Lock / Tx Hold Max (Target < 20 ms)",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 2,
+          "noValue": "0 ms",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 15 },
+              { "color": "red", "value": 20 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "max(haulbox_osd_db_lock_hold_seconds_max) * 1000",
+          "legendFormat": "Max Hold (ms)"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Duplicates Blocked (Idempotency)",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "blue", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(haulbox_osd_idempotency_hits_total)",
+          "legendFormat": "Idempotency Hits"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Stale Regressions Blocked (Monotonic Guard)",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(haulbox_osd_monotonic_rejected_total)",
+          "legendFormat": "Blocked Regressions"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Kafka Consumer Processing Latency (ms) — 150 ms SLA",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 150 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(haulbox_osd_kafka_processing_seconds_bucket[5m])) by (le)) * 1000",
+          "legendFormat": "p99 (ms)"
+        },
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(haulbox_osd_kafka_processing_seconds_bucket[5m])) by (le)) * 1000",
+          "legendFormat": "p50 (ms)"
+        },
+        {
+          "expr": "max(haulbox_osd_kafka_processing_seconds_max) * 1000",
+          "legendFormat": "max (ms)"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "OS&D DB Transaction / Lock Hold Duration (ms) — 20 ms Target",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 20 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "max(haulbox_osd_db_lock_hold_seconds_max) * 1000",
+          "legendFormat": "Max Tx / Lock Hold (ms)"
+        },
+        {
+          "expr": "(sum(rate(haulbox_osd_db_lock_hold_seconds_sum[5m])) / clamp_min(sum(rate(haulbox_osd_db_lock_hold_seconds_count[5m])), 1e-9)) * 1000",
+          "legendFormat": "Avg Tx / Lock Hold (ms)"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Concurrency & Saga Guard Counters (Cumulative)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(haulbox_osd_optimistic_retries_total)",
+          "legendFormat": "Optimistic CAS Retries"
+        },
+        {
+          "expr": "sum(haulbox_osd_idempotency_hits_total)",
+          "legendFormat": "Idempotency Deduplications"
+        },
+        {
+          "expr": "sum(haulbox_osd_monotonic_rejected_total)",
+          "legendFormat": "Monotonic Guard Rejections"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "OS&D Event Throughput & HikariCP Active Connections",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(haulbox_osd_db_lock_hold_seconds_count[1m]))",
+          "legendFormat": "OS&D Tx / sec"
+        },
+        {
+          "expr": "sum(rate(haulbox_osd_kafka_processing_seconds_count[1m]))",
+          "legendFormat": "Kafka Events / sec"
+        },
+        {
+          "expr": "sum(hikaricp_connections_active{application=\"fleet-service\"})",
+          "legendFormat": "HikariCP Active DB Conns"
+        }
+      ]
+    }
+  ]
+}
