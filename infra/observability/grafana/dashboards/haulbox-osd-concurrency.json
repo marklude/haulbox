@@ -5,7 +5,7 @@
   "tags": ["haulbox", "osd", "concurrency", "saga", "kafka", "sla"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "5s",
   "time": {
     "from": "now-15m",
@@ -259,6 +259,247 @@
         {
           "expr": "sum(hikaricp_connections_active{application=\"fleet-service\"})",
           "legendFormat": "HikariCP Active DB Conns"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Outbox Events Published",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 21 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "blue", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(haulbox_outbox_published_total)",
+          "legendFormat": "Published"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Outbox Delivery Failures",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 21 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(haulbox_outbox_failed_total)",
+          "legendFormat": "Failed"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Optimistic CAS Retries",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 21 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(haulbox_osd_optimistic_retries_total)",
+          "legendFormat": "CAS Retries"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "JVM Live Threads (fleet-service)",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 21 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 100 },
+              { "color": "red", "value": 250 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(jvm_threads_live_threads{application=\"fleet-service\"})",
+          "legendFormat": "Live Threads"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Actuator HTTP Latency — fleet-service (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 26 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 150 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "max(http_server_requests_seconds_max{application=\"fleet-service\",uri!~\"/actuator.*\"}) * 1000",
+          "legendFormat": "Max API Latency (ms)"
+        },
+        {
+          "expr": "(sum(rate(http_server_requests_seconds_sum{application=\"fleet-service\",uri!~\"/actuator.*\"}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count{application=\"fleet-service\",uri!~\"/actuator.*\"}[5m])), 1e-9)) * 1000",
+          "legendFormat": "Avg API Latency (ms)"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "PostgreSQL HikariCP Pool Connections (fleet-service)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 26 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(hikaricp_connections_active{application=\"fleet-service\"})",
+          "legendFormat": "Active"
+        },
+        {
+          "expr": "sum(hikaricp_connections_pending{application=\"fleet-service\"})",
+          "legendFormat": "Pending (Waiting for Conn)"
+        },
+        {
+          "expr": "sum(hikaricp_connections_idle{application=\"fleet-service\"})",
+          "legendFormat": "Idle"
+        },
+        {
+          "expr": "sum(hikaricp_connections_max{application=\"fleet-service\"})",
+          "legendFormat": "Pool Max"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Transactional Outbox Relay (Published vs. Failed)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 34 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(haulbox_outbox_published_total)",
+          "legendFormat": "Outbox Published (total)"
+        },
+        {
+          "expr": "sum(haulbox_outbox_failed_total)",
+          "legendFormat": "Outbox Failed (total)"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "HikariCP Connection Acquire Max (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 34 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 20 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "max(hikaricp_connections_acquire_seconds_max{application=\"fleet-service\"}) * 1000",
+          "legendFormat": "Max Acquire Wait (ms)"
         }
       ]
     }
