@@ -214,6 +214,139 @@ export interface ParcelSearchResult {
   parcels: Parcel[];
 }
 
+export type OsdClaimStage =
+  | "INTAKE"
+  | "HUB_ATTRIBUTION"
+  | "LIABILITY_RESOLVED"
+  | "REFUND_DISPATCHED"
+  | "REPLACEMENT_DISPATCHED"
+  | "COMPENSATED";
+
+export type ConcurrencyMode =
+  | "UNSAFE_NO_LOCK"
+  | "PESSIMISTIC_LOCK"
+  | "OPTIMISTIC_OUTBOX";
+
+export interface OsdClaim {
+  id: string;
+  freightId: string;
+  trailerId: string | null;
+  claimType: string;
+  sagaStage: OsdClaimStage;
+  stageRank: number;
+  attributedHub: string | null;
+  attributedTrailerCode: string | null;
+  liableParty: string | null;
+  scanCount: number;
+  refundAmountUsd: number;
+  refundIssued: boolean;
+  notes: string | null;
+  version: number;
+  updatedAt: string;
+}
+
+export interface RefundLedgerEntry {
+  id: string;
+  claimId: string;
+  freightId: string;
+  idempotencyKey: string | null;
+  payoutType: string;
+  amountUsd: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface IdempotencyKeyRecord {
+  idempotencyKey: string;
+  freightId: string;
+  eventType: string;
+  outcomeStatus: string;
+  createdAt: string;
+}
+
+export interface OsdOverview {
+  claims: OsdClaim[];
+  ledger: RefundLedgerEntry[];
+  idempotencyKeys: IdempotencyKeyRecord[];
+}
+
+export interface OutboxEventRecord {
+  id: string;
+  aggregateType: string;
+  aggregateId: string;
+  topic: string;
+  partitionKey: string;
+  eventType: string;
+  status: string;
+  retryCount: number;
+  lastError: string | null;
+  createdAt: string;
+  publishedAt: string | null;
+}
+
+export interface OutboxStatusResponse {
+  pendingCount: number;
+  publishedCount: number;
+  failedCount: number;
+  kafkaEnabled: boolean;
+  recentEvents: OutboxEventRecord[];
+  kafkaTopology: {
+    topics: string[];
+    partitionsPerTopic: number;
+    partitionKey: string;
+    producerIdempotence: boolean;
+    producerAcks: string;
+    consumerAckMode: string;
+    consumerConcurrency: number;
+    deadLetterTopic: string;
+  };
+}
+
+export interface CandidateBenchmarkResult {
+  mode: ConcurrencyMode | string;
+  expectedScans: number;
+  actualScans: number;
+  lostUpdates: number;
+  refundAttempts: number;
+  refundLedgerEntries: number;
+  duplicateRefunds: number;
+  optimisticRetries: number;
+  idempotencyHits: number;
+  errors: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  p99LatencyMs: number;
+  avgLockHoldMs: number;
+  maxLockHoldMs: number;
+  throughputRps: number;
+  dataSafe: boolean;
+  passedSla: boolean;
+}
+
+export interface BenchmarkSuiteReport {
+  scanBurstSize: number;
+  refundBurstSize: number;
+  p99SlaMs: number;
+  lockHoldSlaMs: number;
+  recommendedWinner: string;
+  results: CandidateBenchmarkResult[];
+}
+
+export interface KafkaChaosReport {
+  claimId: string;
+  freightId: string;
+  stageBefore: string;
+  stageAfter: string;
+  firstDeliveryOutcome: string;
+  duplicateDeliveryOutcome: string;
+  staleOutOfOrderOutcome: string;
+  refundLedgerBefore: number;
+  refundLedgerAfter: number;
+  duplicateBlocked: boolean;
+  regressionBlocked: boolean;
+  invariantsHeld: boolean;
+}
+
 export interface TrailerLiveEvent {
   eventId?: string;
   eventType?: string;

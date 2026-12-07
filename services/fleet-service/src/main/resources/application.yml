@@ -28,12 +28,31 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
       acks: all
-      retries: 3
+      retries: 5
+      batch-size: 32768
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        linger.ms: 5
+    consumer:
+      group-id: fleet-osd-consumer
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.haulbox.common.event"
+    listener:
+      ack-mode: manual_immediate
+      concurrency: 3
 
 haulbox:
   facility-code: ${HAULBOX_FACILITY_CODE:HUB-ORD-01}
   kafka:
     enabled: ${HAULBOX_KAFKA_ENABLED:true}
+  outbox:
+    enabled: ${HAULBOX_OUTBOX_ENABLED:true}
+    poll-interval-ms: ${HAULBOX_OUTBOX_POLL_MS:250}
   grpc:
     port: ${GRPC_PORT:9091}
     mtls:

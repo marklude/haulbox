@@ -1,11 +1,18 @@
 import {
+  BenchmarkSuiteReport,
+  ConcurrencyMode,
   DamageReturnAnalytics,
   DeliveryAnalyticsSummary,
   DistributionCenter,
   DockDoor,
   FleetSearchResult,
   HandlerProductivity,
+  KafkaChaosReport,
   ManifestDetails,
+  OsdClaim,
+  OsdClaimStage,
+  OsdOverview,
+  OutboxStatusResponse,
   Parcel,
   ParcelSearchResult,
   ShipmentVisibility,
@@ -25,6 +32,8 @@ export const GRAFANA_URL =
   process.env.NEXT_PUBLIC_GRAFANA_URL || "http://localhost:3001";
 export const TEMPORAL_UI_URL =
   process.env.NEXT_PUBLIC_TEMPORAL_UI_URL || "http://localhost:8080";
+export const KAFKA_UI_URL =
+  process.env.NEXT_PUBLIC_KAFKA_UI_URL || "http://localhost:8085";
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -279,6 +288,62 @@ export const fleetApi = {
         body: JSON.stringify({ reason, operatorId }),
       }
     ),
+  getOsdOverview: () => jsonFetch<OsdOverview>(`${FLEET_API}/api/v1/osd/claims`),
+  createOsdClaim: (payload: {
+    freightId: string;
+    trailerId?: string;
+    claimType: string;
+    refundAmountUsd: number;
+    notes?: string;
+  }) =>
+    jsonFetch<OsdClaim>(`${FLEET_API}/api/v1/osd/claims`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  transitionOsdClaim: (
+    claimId: string,
+    payload: {
+      targetStage?: OsdClaimStage;
+      hubCode?: string;
+      trailerCode?: string;
+      liableParty?: string;
+      refundAmountUsd?: number;
+      notes?: string;
+      idempotencyKey?: string;
+      mode?: ConcurrencyMode;
+      incrementScan?: boolean;
+    }
+  ) =>
+    jsonFetch<{ claim: OsdClaim; outcome: string; retries: number; dbLockHoldMs: number }>(
+      `${FLEET_API}/api/v1/osd/claims/${claimId}/transition`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  compensateOsdClaim: (claimId: string, reason: string) =>
+    jsonFetch<{ claim: OsdClaim; outcome: string }>(
+      `${FLEET_API}/api/v1/osd/claims/${claimId}/compensate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      }
+    ),
+  simulateKafkaChaos: (claimId: string) =>
+    jsonFetch<KafkaChaosReport>(
+      `${FLEET_API}/api/v1/osd/claims/${claimId}/simulate-kafka-chaos`,
+      { method: "POST" }
+    ),
+  runConcurrencyBenchmark: (scanBurstSize = 24, refundBurstSize = 8) =>
+    jsonFetch<BenchmarkSuiteReport>(`${FLEET_API}/api/v1/osd/benchmark`, {
+      method: "POST",
+      body: JSON.stringify({ scanBurstSize, refundBurstSize }),
+    }),
+  getOutboxStatus: () => jsonFetch<OutboxStatusResponse>(`${FLEET_API}/api/v1/outbox`),
+  flushOutbox: () =>
+    jsonFetch<{ relayedCount: number }>(`${FLEET_API}/api/v1/outbox/flush`, {
+      method: "POST",
+    }),
 };
 
 export const parcelApi = {

@@ -21,14 +21,17 @@ import {
   Radio,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Truck,
   X,
   XCircle,
 } from "lucide-react";
+import OsdSagaLab from "@/components/OsdSagaLab";
 import {
   FLEET_WS,
   GRAFANA_URL,
+  KAFKA_UI_URL,
   TEMPORAL_UI_URL,
   fleetApi,
   parcelApi,
@@ -52,7 +55,7 @@ import {
   Warehouse,
 } from "@/lib/types";
 
-type ActiveTab = "yard" | "crossdock" | "tracking" | "analytics";
+type ActiveTab = "yard" | "crossdock" | "tracking" | "analytics" | "osd-lab";
 
 const STATUS_BADGE: Record<string, string> = {
   EN_ROUTE: "bg-slate-800 text-slate-300 border-slate-700",
@@ -834,6 +837,14 @@ export default function HaulBoxConsole() {
             >
               Temporal UI <ExternalLink className="h-3 w-3" />
             </a>
+            <a
+              href={KAFKA_UI_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300 hover:border-slate-500 hover:text-white"
+            >
+              Kafka UI <ExternalLink className="h-3 w-3" />
+            </a>
             <button
               type="button"
               onClick={refreshAll}
@@ -1101,6 +1112,7 @@ export default function HaulBoxConsole() {
               { id: "crossdock" as const, label: "Cross-Docking Hub", icon: ArrowRightLeft },
               { id: "tracking" as const, label: "Customer Shipment Visibility", icon: Package },
               { id: "analytics" as const, label: "Delivery & Handler Analytics", icon: BarChart3 },
+              { id: "osd-lab" as const, label: "OS&D Claims & Refunds", icon: ShieldAlert },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1827,6 +1839,9 @@ export default function HaulBoxConsole() {
             </div>
           </section>
         )}
+
+        {/* TAB 5: OS&D CLAIMS SAGA, OUTBOX & CONCURRENCY BENCHMARK LAB */}
+        {activeTab === "osd-lab" && <OsdSagaLab />}
 
         {/* Live Telemetry Ticker (WebSocket + SSE unified feed) */}
         <section className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
