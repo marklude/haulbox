@@ -107,9 +107,44 @@ public class OsdSagaController {
     public OsdBenchmarkService.BenchmarkSuiteReport runBenchmark(
             @RequestBody(required = false) BenchmarkRequest request
     ) {
-        int scans = request != null && request.scanBurstSize() != null ? request.scanBurstSize() : 24;
-        int refunds = request != null && request.refundBurstSize() != null ? request.refundBurstSize() : 8;
+        int scans = request != null && request.scanBurstSize() != null
+                ? request.scanBurstSize()
+                : OsdBenchmarkService.DEFAULT_SCAN_BURST;
+        int refunds = request != null && request.refundBurstSize() != null
+                ? request.refundBurstSize()
+                : OsdBenchmarkService.DEFAULT_REFUND_BURST;
         return benchmarkService.runFullComparison(scans, refunds);
+    }
+
+    @PostMapping("/osd/benchmark/{mode}")
+    public OsdBenchmarkService.CandidateBenchmarkResult runSinglePhaseBenchmark(
+            @PathVariable OsdClaimSagaService.ConcurrencyMode mode,
+            @RequestBody(required = false) BenchmarkRequest request
+    ) {
+        int scans = request != null && request.scanBurstSize() != null
+                ? request.scanBurstSize()
+                : OsdBenchmarkService.DEFAULT_SCAN_BURST;
+        int refunds = request != null && request.refundBurstSize() != null
+                ? request.refundBurstSize()
+                : OsdBenchmarkService.DEFAULT_REFUND_BURST;
+        return benchmarkService.runSingleModeAndRecord(mode, scans, refunds);
+    }
+
+    @GetMapping("/osd/benchmark/latest")
+    public ResponseEntity<OsdBenchmarkService.BenchmarkSuiteReport> latestBenchmark() {
+        OsdBenchmarkService.BenchmarkSuiteReport report = benchmarkService.getLatestReport();
+        if (report == null) {
+            return ResponseEntity.ok(new OsdBenchmarkService.BenchmarkSuiteReport(
+                    OsdBenchmarkService.DEFAULT_SCAN_BURST,
+                    OsdBenchmarkService.DEFAULT_REFUND_BURST,
+                    OsdBenchmarkService.P99_SLA_MS,
+                    OsdBenchmarkService.LOCK_HOLD_SLA_MS,
+                    "",
+                    null,
+                    List.of()
+            ));
+        }
+        return ResponseEntity.ok(report);
     }
 
     @GetMapping("/outbox")

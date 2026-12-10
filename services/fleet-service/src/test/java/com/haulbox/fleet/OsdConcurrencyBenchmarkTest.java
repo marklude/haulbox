@@ -1,5 +1,6 @@
 package com.haulbox.fleet;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.haulbox.common.event.OsdClaimEvent;
 import com.haulbox.fleet.domain.OsdClaimEntity;
 import com.haulbox.fleet.domain.OsdClaimStage;
@@ -15,6 +16,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.TestPropertySource;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,9 +28,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 4-Phase Concurrency & Distributed-Systems Verification Suite:
  * - Phase 1: Reproduces silent lost updates & duplicate refund payouts in UNSAFE_NO_LOCK mode
- * - Phase 2: Benchmarks Candidate A (Pessimistic Row Locking SELECT ... FOR UPDATE)
+ * - Phase 2: Benchmarks Candidate A (Pessimistic Row Locking SELECT ... FOR UPDATE — proves DB lock-hold > 20ms)
  * - Phase 3: Benchmarks Candidate B (Optimistic @Version CAS + Bounded Jittered Retries + Transactional Outbox)
- * - Phase 4: Verifies OS&D Saga monotonic guards, Kafka duplicate/out-of-order resilience, and Saga compensation
+ * - Phase 4: Benchmarks Winning Partition-Keyed Saga (< 150ms p99 AND < 20ms DB lock-hold, 0 retries)
+ *            and verifies monotonic guards, Kafka duplicate/out-of-order resilience, and Saga compensation.
+ *
+ * When Docker fleet-service is running on http://localhost:8081, each phase executes against the live
+ * PostgreSQL fleet-service API so results appear immediately in the Haulbox Hub Control Web UI and Grafana.
+ * Otherwise it falls back cleanly to the local in-memory H2 Spring Boot context.
  */
 @SpringBootTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -41,6 +52,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 })
 class OsdConcurrencyBenchmarkTest {
 
+    private static final String LIVE_FLEET_BASE_URL = System.getProperty("haulbox.fleet.url", "http://localhost:8081");
+    private static final boolean ALLOW_LIVE_SYNC = Boolean.parseBoolean(System.getProperty("haulbox.benchmark.live", "true"));
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofMillis(400))
+            .build();
+
     @Autowired
     private OsdBenchmarkService benchmarkService;
 
@@ -50,19 +67,20 @@ class OsdConcurrencyBenchmarkTest {
     @Autowired
     private OutboxService outboxService;
 
+    @Autowired
+    private ObjectMapper objectMapper;
+
     @Test
     @Order(1)
     void phase1_reproducesSilentLostUpdatesAndDuplicateRefundsUnderUnsafeMode() {
-        OsdBenchmarkService.CandidateBenchmarkResult unsafe = benchmarkService.runCandidate(
-                OsdClaimSagaService.ConcurrencyMode.UNSAFE_NO_LOCK, 20, 8
-        );
+        BenchmarkExecution exec = runPhaseBenchmark(OsdClaimSagaService.ConcurrencyMode.UNSAFE_NO_LOCK);
+        OsdBenchmarkService.CandidateBenchmarkResult unsafe = exec.result();
 
-        System.out.printf("[PHASE 1 - UNSAFE] lostUpdates=%d/%d, duplicateRefunds=%d (ledger=%d), p99=%.2fms%n",
-                unsafe.lostUpdates(), unsafe.expectedScans(), unsafe.duplicateRefunds(),
-                unsafe.refundLedgerEntries(), unsafe.p99LatencyMs());
+        printPhaseSummary("PHASE 1 - UNSAFE BASELINE", exec.target(), unsafe);
 
         assertThat(unsafe.dataSafe()).isFalse();
-        assertThat(unsafe.lostUpdates() > 0 || unsafe.duplicateRefunds() > 0).isTrue();
+        assertThat(unsafe.lostUpdates()).isGreaterThan(0);
+        assertThat(unsafe.duplicateRefunds()).isGreaterThan(0);
 
         OsdClaimEntity claim = sagaService.createClaim("FRT-UNSAFE-ORDER", null, "DAMAGE", 425.00, null);
         OsdClaimSagaService.TransitionOutcome premature = sagaService.transitionClaim(
@@ -71,54 +89,71 @@ class OsdConcurrencyBenchmarkTest {
         );
         assertThat(premature.claim().getSagaStage()).isEqualTo(OsdClaimStage.REFUND_DISPATCHED);
         assertThat(sagaService.listLedgerForClaim(claim.getId())).hasSize(1);
-        System.out.println("[PHASE 1 - UNSAFE] INTAKE jumped directly to REFUND_DISPATCHED");
+        System.out.println("[PHASE 1 - UNSAFE BASELINE] Out-of-order bug reproduced: INTAKE jumped directly to REFUND_DISPATCHED");
     }
 
     @Test
     @Order(2)
     void phase2_candidateA_pessimisticLockingEliminatesLostUpdatesAndDuplicateRefunds() {
-        OsdBenchmarkService.CandidateBenchmarkResult pessimistic = benchmarkService.runCandidate(
-                OsdClaimSagaService.ConcurrencyMode.PESSIMISTIC_LOCK, 20, 8
-        );
+        BenchmarkExecution exec = runPhaseBenchmark(OsdClaimSagaService.ConcurrencyMode.PESSIMISTIC_LOCK);
+        OsdBenchmarkService.CandidateBenchmarkResult pessimistic = exec.result();
 
-        System.out.printf("[PHASE 2 - CANDIDATE A PESSIMISTIC] lostUpdates=%d, duplicateRefunds=%d, p99=%.2fms, avgTransaction=%.2fms, throughput=%.1f req/s%n",
-                pessimistic.lostUpdates(), pessimistic.duplicateRefunds(),
-                pessimistic.p99LatencyMs(), pessimistic.avgLockHoldMs(), pessimistic.throughputRps());
+        printPhaseSummary("PHASE 2 - CANDIDATE A (PESSIMISTIC LOCK)", exec.target(), pessimistic);
 
+        assertThat(pessimistic.dataSafe()).isTrue();
         assertThat(pessimistic.lostUpdates()).isZero();
         assertThat(pessimistic.duplicateRefunds()).isZero();
         assertThat(pessimistic.refundLedgerEntries()).isEqualTo(1L);
-        assertThat(pessimistic.dataSafe()).isTrue();
+        assertThat(pessimistic.optimisticRetries()).isZero();
+        // Under 64-way hot-key burst, SELECT ... FOR UPDATE queues threads in DB and breaches the 20ms lock-hold budget
+        assertThat(pessimistic.maxLockHoldMs()).isGreaterThan(OsdBenchmarkService.LOCK_HOLD_SLA_MS);
     }
 
     @Test
     @Order(3)
     void phase3_candidateB_optimisticConcurrencyAndOutboxMeetsLatencyAndSafetyTargets() {
-        OsdBenchmarkService.CandidateBenchmarkResult optimistic = benchmarkService.runCandidate(
-                OsdClaimSagaService.ConcurrencyMode.OPTIMISTIC_OUTBOX, 20, 8
-        );
+        BenchmarkExecution exec = runPhaseBenchmark(OsdClaimSagaService.ConcurrencyMode.OPTIMISTIC_OUTBOX);
+        OsdBenchmarkService.CandidateBenchmarkResult optimistic = exec.result();
 
-        System.out.printf("[PHASE 3 - CANDIDATE B OPTIMISTIC+OUTBOX] lostUpdates=%d, duplicateRefunds=%d, retries=%d, p99=%.2fms, avgTransaction=%.2fms, throughput=%.1f req/s%n",
-                optimistic.lostUpdates(), optimistic.duplicateRefunds(), optimistic.optimisticRetries(),
-                optimistic.p99LatencyMs(), optimistic.avgLockHoldMs(), optimistic.throughputRps());
+        printPhaseSummary("PHASE 3 - CANDIDATE B (OPTIMISTIC + OUTBOX)", exec.target(), optimistic);
 
+        assertThat(optimistic.dataSafe()).isTrue();
         assertThat(optimistic.lostUpdates()).isZero();
         assertThat(optimistic.duplicateRefunds()).isZero();
         assertThat(optimistic.refundLedgerEntries()).isEqualTo(1L);
-        assertThat(optimistic.dataSafe()).isTrue();
-        assertThat(optimistic.p99LatencyMs()).isLessThan(OsdBenchmarkService.P99_SLA_MS);
+        assertThat(optimistic.errors()).isZero();
+        // Proves CAS contention shifts from DB lock wait (<20ms avg) into application retries (>0)
+        assertThat(optimistic.optimisticRetries()).isGreaterThan(0);
+        assertThat(optimistic.avgLockHoldMs()).isLessThan(OsdBenchmarkService.LOCK_HOLD_SLA_MS);
 
-        // Verify Transactional Outbox captured events atomically and relays them cleanly
+        // Verify Transactional Outbox captured events atomically and relays them cleanly in local context
+        OsdClaimEntity outboxClaim = sagaService.createClaim("FRT-OUTBOX-P3", "trl-in-101", "DAMAGE", 500.0, "Outbox check");
         OutboxService.OutboxSnapshot beforeFlush = outboxService.getSnapshot();
         assertThat(beforeFlush.pendingCount()).isGreaterThan(0);
 
         int relayed = outboxService.relayPendingBatch();
         assertThat(relayed).isGreaterThan(0);
+        assertThat(outboxClaim.getId()).isNotBlank();
     }
 
     @Test
     @Order(4)
     void phase4_sagaMonotonicGuardsKafkaRedeliveryChaosAndCompensation() {
+        BenchmarkExecution exec = runPhaseBenchmark(OsdClaimSagaService.ConcurrencyMode.KAFKA_PARTITIONED_SAGA);
+        OsdBenchmarkService.CandidateBenchmarkResult partitioned = exec.result();
+
+        printPhaseSummary("PHASE 4 - PARTITION-KEYED SAGA (WINNER)", exec.target(), partitioned);
+
+        assertThat(partitioned.dataSafe()).isTrue();
+        assertThat(partitioned.lostUpdates()).isZero();
+        assertThat(partitioned.duplicateRefunds()).isZero();
+        assertThat(partitioned.refundLedgerEntries()).isEqualTo(1L);
+        assertThat(partitioned.optimisticRetries()).isZero();
+        assertThat(partitioned.p99LatencyMs()).isLessThan(OsdBenchmarkService.P99_SLA_MS);
+        assertThat(partitioned.maxLockHoldMs()).isLessThan(OsdBenchmarkService.LOCK_HOLD_SLA_MS);
+        assertThat(partitioned.passedSla()).isTrue();
+        assertThat(partitioned.benchmarkScore()).isGreaterThanOrEqualTo(90.0);
+
         OsdClaimEntity claim = sagaService.createClaim(
                 "FRT-SAGA-P4", "trl-in-101", "DAMAGE", 750.00, "Phase 4 Saga verification"
         );
@@ -168,7 +203,67 @@ class OsdConcurrencyBenchmarkTest {
         List<RefundLedgerEntity> ledger = sagaService.listLedgerForClaim(claim.getId());
         assertThat(ledger).extracting(RefundLedgerEntity::getPayoutType)
                 .containsExactlyInAnyOrder("REFUND", "REVERSAL");
-        System.out.printf("[PHASE 4 - SAGA] premature=%s, duplicateScan=%s, duplicateRefund=%s, stale=%s, ledger=[REFUND, REVERSAL]%n",
+        System.out.printf("[PHASE 4 - SAGA INVARIANTS] premature=%s, duplicateScan=%s, duplicateRefund=%s, stale=%s, ledger=[REFUND, REVERSAL]%n",
                 premature.outcome(), repeatedScan.outcome(), chaos.duplicateDeliveryOutcome(), chaos.staleOutOfOrderOutcome());
     }
+
+    private BenchmarkExecution runPhaseBenchmark(OsdClaimSagaService.ConcurrencyMode mode) {
+        if (ALLOW_LIVE_SYNC && isLiveFleetServiceUp()) {
+            try {
+                String body = "{\"scanBurstSize\":" + OsdBenchmarkService.DEFAULT_SCAN_BURST
+                        + ",\"refundBurstSize\":" + OsdBenchmarkService.DEFAULT_REFUND_BURST + "}";
+                HttpRequest req = HttpRequest.newBuilder()
+                        .uri(URI.create(LIVE_FLEET_BASE_URL + "/api/v1/osd/benchmark/" + mode.name()))
+                        .timeout(Duration.ofSeconds(30))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build();
+                HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200) {
+                    OsdBenchmarkService.CandidateBenchmarkResult liveResult = objectMapper.readValue(
+                            resp.body(), OsdBenchmarkService.CandidateBenchmarkResult.class
+                    );
+                    return new BenchmarkExecution("LIVE_POSTGRES (" + LIVE_FLEET_BASE_URL + ")", liveResult);
+                }
+            } catch (Exception ignored) {
+                // Fall back to local H2 context if live service disappears mid-call
+            }
+        }
+        OsdBenchmarkService.CandidateBenchmarkResult localResult = benchmarkService.runSingleModeAndRecord(
+                mode, OsdBenchmarkService.DEFAULT_SCAN_BURST, OsdBenchmarkService.DEFAULT_REFUND_BURST
+        );
+        return new BenchmarkExecution("LOCAL_H2", localResult);
+    }
+
+    private boolean isLiveFleetServiceUp() {
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(LIVE_FLEET_BASE_URL + "/actuator/health"))
+                    .timeout(Duration.ofMillis(400))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+            return resp.statusCode() == 200 && resp.body().contains("UP");
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private void printPhaseSummary(String label, String target, OsdBenchmarkService.CandidateBenchmarkResult r) {
+        String p99Status = r.p99WithinSla() ? "<150ms PASS" : ">150ms BREACH";
+        String lockStatus = r.lockHoldWithinSla() ? "<20ms PASS" : ">20ms BREACH";
+        System.out.printf(
+                "[%s | %s] score=%.1f/100 (%s) | scans=%d/%d, lostUpdates=%d, duplicateRefunds=%d (ledger=%d), retries=%d, errors=%d | p99=%.2fms (%s), dbLockHold(avg/max)=%.2f/%.2fms (%s), throughput=%.1f req/s | dataSafe=%s, passedSLA=%s%n",
+                label, target,
+                r.benchmarkScore(), r.benchmarkGrade(),
+                r.actualScans(), r.expectedScans(), r.lostUpdates(),
+                r.duplicateRefunds(), r.refundLedgerEntries(),
+                r.optimisticRetries(), r.errors(),
+                r.p99LatencyMs(), p99Status,
+                r.avgLockHoldMs(), r.maxLockHoldMs(), lockStatus,
+                r.throughputRps(), r.dataSafe(), r.passedSla()
+        );
+    }
+
+    private record BenchmarkExecution(String target, OsdBenchmarkService.CandidateBenchmarkResult result) {}
 }

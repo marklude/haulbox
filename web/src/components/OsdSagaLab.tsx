@@ -17,6 +17,7 @@ import {
 import { fleetApi } from "@/lib/api";
 import {
   BenchmarkSuiteReport,
+  ConcurrencyMode,
   KafkaChaosReport,
   OsdClaim,
   OsdClaimStage,
@@ -46,11 +47,18 @@ const STAGE_LABEL: Record<string, string> = {
 };
 
 const MODE_LABEL: Record<string, string> = {
-  UNSAFE_NO_LOCK: "Unprotected Baseline",
-  PESSIMISTIC_LOCK: "Row Locking",
-  OPTIMISTIC_OUTBOX: "Versioned Retries + Queue",
-  KAFKA_PARTITIONED_SAGA: "In-Process Per-Claim Lane",
+  UNSAFE_NO_LOCK: "Phase 1 · Unprotected Baseline",
+  PESSIMISTIC_LOCK: "Phase 2 · Candidate A (Row Locking)",
+  OPTIMISTIC_OUTBOX: "Phase 3 · Candidate B (Optimistic + Outbox)",
+  KAFKA_PARTITIONED_SAGA: "Phase 4 · Partition-Keyed Saga",
 };
+
+const PHASE_BUTTONS: { mode: ConcurrencyMode; label: string }[] = [
+  { mode: "UNSAFE_NO_LOCK", label: "Phase 1" },
+  { mode: "PESSIMISTIC_LOCK", label: "Phase 2" },
+  { mode: "OPTIMISTIC_OUTBOX", label: "Phase 3" },
+  { mode: "KAFKA_PARTITIONED_SAGA", label: "Phase 4" },
+];
 
 function nextStageOf(stage: OsdClaimStage): OsdClaimStage | null {
   switch (stage) {
@@ -72,6 +80,7 @@ export default function OsdSagaLab() {
   const [chaosReport, setChaosReport] = useState<KafkaChaosReport | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [runningBenchmark, setRunningBenchmark] = useState(false);
+  const [runningPhase, setRunningPhase] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -86,12 +95,16 @@ export default function OsdSagaLab() {
     setLoading(true);
     setError(null);
     try {
-      const [ov, ob] = await Promise.all([
+      const [ov, ob, latestBench] = await Promise.all([
         fleetApi.getOsdOverview(),
         fleetApi.getOutboxStatus(),
+        fleetApi.getLatestBenchmark().catch(() => null),
       ]);
       setOverview(ov);
       setOutbox(ob);
+      if (latestBench && latestBench.results && latestBench.results.length > 0) {
+        setBenchmark(latestBench);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load OS&D claims");
     } finally {
@@ -172,13 +185,28 @@ export default function OsdSagaLab() {
     setRunningBenchmark(true);
     setError(null);
     try {
-      const report = await fleetApi.runConcurrencyBenchmark(24, 8);
+      const report = await fleetApi.runConcurrencyBenchmark(48, 16);
       setBenchmark(report);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Stress test failed");
     } finally {
       setRunningBenchmark(false);
+    }
+  };
+
+  const handleRunSinglePhase = async (mode: ConcurrencyMode) => {
+    setRunningPhase(mode);
+    setError(null);
+    try {
+      await fleetApi.runSinglePhaseBenchmark(mode, 48, 16);
+      const latest = await fleetApi.getLatestBenchmark();
+      setBenchmark(latest);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Phase ${mode} failed`);
+    } finally {
+      setRunningPhase(null);
     }
   };
 
@@ -439,75 +467,114 @@ export default function OsdSagaLab() {
                     Compares unprotected updates, row locking, and versioned retries under concurrent scan &amp; refund bursts.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={runningBenchmark}
-                  onClick={handleRunBenchmark}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  {runningBenchmark ? "Running..." : "Run Stress Test"}
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {PHASE_BUTTONS.map((p) => (
+                    <button
+                      key={p.mode}
+                      type="button"
+                      disabled={runningBenchmark || runningPhase !== null}
+                      onClick={() => handleRunSinglePhase(p.mode)}
+                      className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {runningPhase === p.mode ? "..." : p.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={runningBenchmark || runningPhase !== null}
+                    onClick={handleRunBenchmark}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {runningBenchmark ? "Running..." : "Run Stress Test"}
+                  </button>
+                </div>
               </div>
 
-              {benchmark && (
+              {benchmark && benchmark.results.length > 0 && (
                 <>
                   <p className="text-[11px] text-slate-300">
-                    {benchmark.scanBurstSize} scan attempts and {benchmark.refundBurstSize} refund attempts per strategy, all on one freight ID. Processing p99 measures direct Saga calls. Transaction time includes lock waits and application work.
+                    {benchmark.scanBurstSize} concurrent scans + {benchmark.refundBurstSize} duplicate refunds per phase on one freight ID · SLA targets: p99 &lt; {benchmark.p99SlaMs}ms, DB lock hold &lt; {benchmark.lockHoldSlaMs}ms. Synced with IntelliJ JUnit runs.
                   </p>
                   <div className="overflow-x-auto rounded-lg border border-slate-800">
                     <table className="w-full text-left text-xs">
                       <thead className="border-b border-slate-800 bg-slate-950 text-[11px] uppercase text-slate-400">
                         <tr>
-                          <th className="px-3 py-2">Strategy</th>
+                          <th className="px-3 py-2">Phase / Strategy</th>
                           <th className="px-3 py-2">Scans Saved</th>
                           <th className="px-3 py-2">Lost Updates</th>
-                          <th className="px-3 py-2">Duplicate Refunds</th>
+                          <th className="px-3 py-2">Dup Refunds</th>
                           <th className="px-3 py-2">Retries</th>
-                          <th className="px-3 py-2">Processing p99</th>
-                          <th className="px-3 py-2">Transaction Avg / Max</th>
+                          <th className="px-3 py-2">p99 (&lt;150ms)</th>
+                          <th className="px-3 py-2">DB Lock Avg / Max (&lt;20ms)</th>
                           <th className="px-3 py-2">Throughput</th>
-                          <th className="px-3 py-2 text-right">Data Checks</th>
+                          <th className="px-3 py-2">Score</th>
+                          <th className="px-3 py-2 text-right">SLA Verdict</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70 font-mono">
-                        {benchmark.results.map((r) => (
-                          <tr key={r.mode}>
-                            <td className="px-3 py-2 font-sans font-medium text-white">
-                              {MODE_LABEL[r.mode] || r.mode}
-                            </td>
-                            <td className="px-3 py-2 text-slate-200">{r.actualScans}/{r.expectedScans}</td>
-                            <td
-                              className={`px-3 py-2 ${
-                                r.lostUpdates > 0 ? "text-rose-400" : "text-emerald-400"
-                              }`}
-                            >
-                              {r.lostUpdates}
-                            </td>
-                            <td
-                              className={`px-3 py-2 ${
-                                r.duplicateRefunds > 0 ? "text-rose-400" : "text-emerald-400"
-                              }`}
-                            >
-                              {r.duplicateRefunds}
-                            </td>
-                            <td className="px-3 py-2 text-slate-200">{r.optimisticRetries}</td>
-                            <td className="px-3 py-2 text-slate-200">{r.p99LatencyMs}ms</td>
-                            <td className="px-3 py-2 text-slate-200">{r.avgLockHoldMs} / {r.maxLockHoldMs}ms</td>
-                            <td className="px-3 py-2 text-slate-200">{r.throughputRps} req/s</td>
-                            <td className="px-3 py-2 text-right">
-                              {r.dataSafe ? (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-[10px] text-emerald-300">
-                                  <CheckCircle2 className="h-3 w-3" /> Safe
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] text-rose-300">
-                                  <AlertTriangle className="h-3 w-3" /> Failed{r.errors > 0 ? ` (${r.errors} errors)` : ""}
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                        {benchmark.results.map((r) => {
+                          const p99Ok = r.p99WithinSla ?? r.p99LatencyMs < benchmark.p99SlaMs;
+                          const lockOk = r.lockHoldWithinSla ?? r.maxLockHoldMs < benchmark.lockHoldSlaMs;
+                          return (
+                            <tr key={r.mode}>
+                              <td className="px-3 py-2 font-sans font-medium text-white">
+                                {MODE_LABEL[r.mode] || r.mode}
+                              </td>
+                              <td className="px-3 py-2 text-slate-200">{r.actualScans}/{r.expectedScans}</td>
+                              <td
+                                className={`px-3 py-2 ${
+                                  r.lostUpdates > 0 ? "text-rose-400" : "text-emerald-400"
+                                }`}
+                              >
+                                {r.lostUpdates}
+                              </td>
+                              <td
+                                className={`px-3 py-2 ${
+                                  r.duplicateRefunds > 0 ? "text-rose-400" : "text-emerald-400"
+                                }`}
+                              >
+                                {r.duplicateRefunds}
+                              </td>
+                              <td className="px-3 py-2 text-slate-200">{r.optimisticRetries}</td>
+                              <td className={`px-3 py-2 ${p99Ok ? "text-emerald-400" : "text-rose-400"}`}>
+                                {r.p99LatencyMs}ms
+                              </td>
+                              <td className={`px-3 py-2 ${lockOk ? "text-emerald-400" : "text-rose-400"}`}>
+                                {r.avgLockHoldMs} / {r.maxLockHoldMs}ms
+                              </td>
+                              <td className="px-3 py-2 text-slate-200">{r.throughputRps} req/s</td>
+                              <td
+                                className={`px-3 py-2 font-semibold ${
+                                  (r.benchmarkScore ?? 0) >= 90
+                                    ? "text-emerald-400"
+                                    : (r.benchmarkScore ?? 0) >= 65
+                                    ? "text-amber-300"
+                                    : "text-rose-400"
+                                }`}
+                              >
+                                {r.benchmarkScore != null
+                                  ? `${r.benchmarkScore.toFixed(1)}/100 (${r.benchmarkGrade ?? "—"})`
+                                  : "—"}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                {r.passedSla ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-[10px] text-emerald-300">
+                                    <CheckCircle2 className="h-3 w-3" /> SLA Passed
+                                  </span>
+                                ) : r.dataSafe ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-950/60 px-2 py-0.5 text-[10px] text-amber-300">
+                                    <AlertTriangle className="h-3 w-3" /> Safe · SLA Breach
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] text-rose-300">
+                                    <AlertTriangle className="h-3 w-3" /> Data Unsafe{r.errors > 0 ? ` (${r.errors} err)` : ""}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

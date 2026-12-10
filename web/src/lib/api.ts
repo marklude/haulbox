@@ -334,11 +334,25 @@ export const fleetApi = {
       `${FLEET_API}/api/v1/osd/claims/${claimId}/simulate-kafka-chaos`,
       { method: "POST" }
     ),
-  runConcurrencyBenchmark: (scanBurstSize = 24, refundBurstSize = 8) =>
+  runConcurrencyBenchmark: (scanBurstSize = 48, refundBurstSize = 16) =>
     jsonFetch<BenchmarkSuiteReport>(`${FLEET_API}/api/v1/osd/benchmark`, {
       method: "POST",
       body: JSON.stringify({ scanBurstSize, refundBurstSize }),
     }),
+  runSinglePhaseBenchmark: (
+    mode: ConcurrencyMode,
+    scanBurstSize = 48,
+    refundBurstSize = 16
+  ) =>
+    jsonFetch<BenchmarkSuiteReport["results"][number]>(
+      `${FLEET_API}/api/v1/osd/benchmark/${mode}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ scanBurstSize, refundBurstSize }),
+      }
+    ),
+  getLatestBenchmark: () =>
+    jsonFetch<BenchmarkSuiteReport>(`${FLEET_API}/api/v1/osd/benchmark/latest`),
   getOutboxStatus: () => jsonFetch<OutboxStatusResponse>(`${FLEET_API}/api/v1/outbox`),
   flushOutbox: () =>
     jsonFetch<{ relayedCount: number }>(`${FLEET_API}/api/v1/outbox/flush`, {

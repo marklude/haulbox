@@ -37,7 +37,7 @@ import java.util.concurrent.locks.ReentrantLock;
 public class OsdClaimSagaService {
 
     private static final Logger log = LoggerFactory.getLogger(OsdClaimSagaService.class);
-    private static final int MAX_OPTIMISTIC_RETRIES = 16;
+    private static final int MAX_OPTIMISTIC_RETRIES = 64;
 
     public enum ConcurrencyMode {
         UNSAFE_NO_LOCK,
@@ -301,8 +301,8 @@ public class OsdClaimSagaService {
         OsdClaimStage nextStage = targetStage != null ? targetStage : snapshot.getSagaStage();
         boolean issueRefund = (targetStage == OsdClaimStage.REFUND_DISPATCHED) && !snapshot.isRefundIssued();
 
-        // Tiny simulated business logic window (2ms) so overlapping threads race cleanly
-        sleepQuietly(2);
+        // Short simulated business-logic window (4ms) so overlapping threads race cleanly
+        sleepQuietly(4);
 
         txTemplate.executeWithoutResult(status -> {
             claimRepository.unsafeUpdateWithoutVersion(
@@ -414,8 +414,8 @@ public class OsdClaimSagaService {
                 if (attempt == MAX_OPTIMISTIC_RETRIES) {
                     throw new IllegalStateException("Exceeded max optimistic concurrency retries for claim " + claimId, ex);
                 }
-                // Tight jittered backoff (1ms..5ms) to minimize p99 tail latency
-                long jitterMs = ThreadLocalRandom.current().nextLong(1, Math.min(6L, attempt + 2L));
+                // Tight jittered backoff (1ms..4ms) to avoid retry storms while preserving liveness
+                long jitterMs = ThreadLocalRandom.current().nextLong(1, Math.min(5L, attempt + 2L));
                 sleepQuietly(jitterMs);
             } catch (DataIntegrityViolationException ex) {
                 idempotencyHitCounter.increment();

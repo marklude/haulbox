@@ -225,7 +225,8 @@ export type OsdClaimStage =
 export type ConcurrencyMode =
   | "UNSAFE_NO_LOCK"
   | "PESSIMISTIC_LOCK"
-  | "OPTIMISTIC_OUTBOX";
+  | "OPTIMISTIC_OUTBOX"
+  | "KAFKA_PARTITIONED_SAGA";
 
 export interface OsdClaim {
   id: string;
@@ -320,7 +321,11 @@ export interface CandidateBenchmarkResult {
   maxLockHoldMs: number;
   throughputRps: number;
   dataSafe: boolean;
+  p99WithinSla?: boolean;
+  lockHoldWithinSla?: boolean;
   passedSla: boolean;
+  benchmarkScore?: number;
+  benchmarkGrade?: string;
 }
 
 export interface BenchmarkSuiteReport {
@@ -329,6 +334,7 @@ export interface BenchmarkSuiteReport {
   p99SlaMs: number;
   lockHoldSlaMs: number;
   recommendedWinner: string;
+  executedAt?: string | null;
   results: CandidateBenchmarkResult[];
 }
 
